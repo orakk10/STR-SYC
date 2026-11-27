@@ -14,13 +14,34 @@ document.addEventListener('DOMContentLoaded', () => {
     const resetUsernameInput = document.getElementById('resetUsername');
     const resetAlert = document.getElementById('resetAlert');
 
-    // 1. Toggle Password Visibility
+    // 1. Toggle Password Visibility (Icon Only)
     if (togglePasswordBtn && passwordInput) {
-        togglePasswordBtn.addEventListener('click', () => {
-            const isPassword = passwordInput.getAttribute('type') === 'password';
-            passwordInput.setAttribute('type', isPassword ? 'text' : 'password');
-            togglePasswordBtn.textContent = isPassword ? 'Hide' : 'Show';
-        });
+        const eyeIcon = togglePasswordBtn.querySelector('#eyeIcon');
+        const eyeOffIcon = togglePasswordBtn.querySelector('#eyeOffIcon');
+
+        const syncPasswordToggle = () => {
+            const isVisible = passwordInput.getAttribute('type') === 'text';
+            const nextLabel = isVisible ? 'Hide password' : 'Show password';
+            togglePasswordBtn.setAttribute('aria-pressed', String(isVisible));
+            togglePasswordBtn.setAttribute('aria-label', nextLabel);
+            togglePasswordBtn.setAttribute('title', nextLabel);
+
+            if (eyeIcon && eyeOffIcon) {
+                eyeIcon.classList.toggle('hidden', isVisible);
+                eyeOffIcon.classList.toggle('hidden', !isVisible);
+            }
+        };
+
+        syncPasswordToggle();
+
+        if (togglePasswordBtn.dataset.passwordToggleBound !== 'true') {
+            togglePasswordBtn.dataset.passwordToggleBound = 'true';
+            togglePasswordBtn.addEventListener('click', () => {
+                const isPassword = passwordInput.getAttribute('type') === 'password';
+                passwordInput.setAttribute('type', isPassword ? 'text' : 'password');
+                syncPasswordToggle();
+            });
+        }
     }
 
     // 2. AJAX Login Submission

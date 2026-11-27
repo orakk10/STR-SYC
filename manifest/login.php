@@ -209,6 +209,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             display: inline-block;
         }
 
+        .password-wrapper {
+            position: relative;
+            display: flex;
+            align-items: center;
+        }
+
+        .password-wrapper input {
+            width: 100%;
+            padding-right: 42px;
+        }
+
+        #togglePassword.toggle-btn {
+            position: absolute;
+            right: 10px;
+            background: transparent;
+            border: none;
+            color: #64748b;
+            cursor: pointer;
+            padding: 4px;
+            font-size: 0;
+            line-height: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 6px;
+            transition: color 0.2s, background-color 0.2s;
+        }
+
+        #togglePassword.toggle-btn:hover,
+        #togglePassword.toggle-btn:focus-visible {
+            color: #2563eb;
+            background-color: rgba(37, 99, 235, 0.08);
+            outline: none;
+        }
+
+        #togglePassword svg {
+            width: 20px;
+            height: 20px;
+            display: block;
+        }
+
+        #togglePassword svg.hidden {
+            display: none;
+        }
+
         .alert-box {
             padding: 10px 14px;
             border-radius: 6px;
@@ -300,7 +345,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <label for="password">Password</label>
                     <div class="password-wrapper">
                         <input type="password" id="password" name="password" placeholder="Enter your password" required>
-                        <button type="button" id="togglePassword" class="toggle-btn">Show</button>
+                        <button type="button" id="togglePassword" class="toggle-btn" aria-label="Show password" aria-pressed="false" title="Show password"><svg id="eyeIcon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg id="eyeOffIcon" class="hidden" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button>
                     </div>
                 </div>
 
@@ -332,6 +377,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </div>
 
     <script src="../assets/js/app.js?v=<?php echo filemtime(__DIR__ . '/../assets/js/app.js'); ?>"></script>
+    <script>
+        (function () {
+            const toggleBtn = document.getElementById('togglePassword');
+            const passwordInput = document.getElementById('password');
+            const eyeIcon = document.getElementById('eyeIcon');
+            const eyeOffIcon = document.getElementById('eyeOffIcon');
+
+            if (!toggleBtn || !passwordInput) return;
+
+            function syncIconState() {
+                const isVisible = passwordInput.type === 'text';
+                toggleBtn.setAttribute('aria-pressed', String(isVisible));
+                const nextLabel = isVisible ? 'Hide password' : 'Show password';
+                toggleBtn.setAttribute('aria-label', nextLabel);
+                toggleBtn.setAttribute('title', nextLabel);
+
+                // If external code replaced innerHTML with text, restore the two SVG icons
+                if (!toggleBtn.querySelector('#eyeIcon') || !toggleBtn.querySelector('#eyeOffIcon')) {
+                    toggleBtn.innerHTML =
+                        '<svg id="eyeIcon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>' +
+                        '<svg id="eyeOffIcon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+                }
+
+                const currentEye = toggleBtn.querySelector('#eyeIcon');
+                const currentEyeOff = toggleBtn.querySelector('#eyeOffIcon');
+                if (currentEye && currentEyeOff) {
+                    currentEye.classList.toggle('hidden', isVisible);
+                    currentEyeOff.classList.toggle('hidden', !isVisible);
+                }
+            }
+
+            syncIconState();
+
+            if (toggleBtn.dataset.passwordToggleBound !== 'true') {
+                toggleBtn.dataset.passwordToggleBound = 'true';
+                toggleBtn.addEventListener('click', function () {
+                    passwordInput.type = passwordInput.type === 'password' ? 'text' : 'password';
+                    requestAnimationFrame(syncIconState);
+                });
+            }
+        })();
+    </script>
 </body>
 
 </html>
