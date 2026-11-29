@@ -124,7 +124,9 @@ $teacher_stmt->execute(['user_id' => $user_id]);
 $teacher_name = $teacher_stmt->fetchColumn() ?: 'Unassigned Teacher';
 
 // 7. Fetch Active Student Roster by Gender for Selected Assignment Section
-$male_students = []; $female_students = [];
+$male_students = [];
+$female_students = [];
+$na_students = [];
 
 if ($section_id > 0) {
     // Fetch Male Roster
@@ -132,7 +134,7 @@ if ($section_id > 0) {
         SELECT u.id, u.username AS lrn, u.full_name 
         FROM users u
         LEFT JOIN student_profiles sp ON u.id = sp.user_id
-        WHERE u.section_id = :section_id AND u.role = 'student' AND (sp.gender = 'Male' OR sp.gender IS NULL)
+        WHERE u.section_id = :section_id AND u.role = 'student' AND sp.gender = 'Male'
         ORDER BY u.full_name ASC
     ");
     $m_stmt->execute(['section_id' => $section_id]);
@@ -148,6 +150,17 @@ if ($section_id > 0) {
     ");
     $f_stmt->execute(['section_id' => $section_id]);
     $female_students = $f_stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $na_stmt = $pdo->prepare("
+        SELECT u.id, u.username AS lrn, u.full_name
+        FROM users u
+        LEFT JOIN student_profiles sp ON u.id = sp.user_id
+        WHERE u.section_id = :section_id AND u.role = 'student'
+          AND (sp.gender = 'N/A' OR sp.gender IS NULL)
+        ORDER BY u.full_name ASC
+    ");
+    $na_stmt->execute(['section_id' => $section_id]);
+    $na_students = $na_stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
 // 8. Fetch Configured Assessment Counts & Scores from DB
@@ -692,6 +705,23 @@ if ($assignment_id > 0) {
                                             <?php endforeach; ?>
                                         <?php else: ?>
                                             <p style="color: #94a3b8; font-size: 0.85rem; margin: 0;">No female learners enrolled in this section.</p>
+                                        <?php endif; ?>
+                                    </div>
+                                </div>
+
+                                <!-- N/A Section -->
+                                <div class="gender-block">
+                                    <div class="gender-tag">N/A LEARNERS (<?= count($na_students) ?> Enrolled)</div>
+                                    <div class="roster-list">
+                                        <?php if (!empty($na_students)): ?>
+                                            <?php foreach ($na_students as $idx => $student): ?>
+                                                <div class="roster-entry">
+                                                    <span class="entry-index"><?= $idx + 1 ?></span>
+                                                    <input type="text" value="<?= htmlspecialchars($student['full_name']) ?> (LRN: <?= htmlspecialchars($student['lrn']) ?>)" class="roster-field" readonly>
+                                                </div>
+                                            <?php endforeach; ?>
+                                        <?php else: ?>
+                                            <p style="color: #94a3b8; font-size: 0.85rem; margin: 0;">No learners with N/A gender in this section.</p>
                                         <?php endif; ?>
                                     </div>
                                 </div>

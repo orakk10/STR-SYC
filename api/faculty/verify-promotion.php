@@ -83,6 +83,42 @@ try {
         respond(404, ['status' => 'error', 'message' => 'Student was not found in this section.']);
     }
 
+    if ($data['verified']) {
+        $gradeStmt = $pdo->prepare("
+            SELECT MAX(term1_transmuted) AS term1_transmuted,
+                   MAX(term2_transmuted) AS term2_transmuted,
+                   MAX(term3_transmuted) AS term3_transmuted,
+                   MAX(final_grade) AS final_grade
+            FROM ecr_term_summaries
+            WHERE student_id = :student_id
+              AND assignment_id = :assignment_id
+        ");
+        $gradeStmt->execute([
+            'student_id' => $studentId,
+            'assignment_id' => $assignmentId,
+        ]);
+        $gradeSummary = $gradeStmt->fetch(PDO::FETCH_ASSOC);
+        $termGrades = array_filter(
+            [
+                $gradeSummary['term1_transmuted'] ?? null,
+                $gradeSummary['term2_transmuted'] ?? null,
+                $gradeSummary['term3_transmuted'] ?? null,
+            ],
+            static fn($grade) => $grade !== null
+        );
+        $average = count($termGrades) > 0
+            ? round(array_sum($termGrades) / count($termGrades), 2)
+            : ($gradeSummary['final_grade'] ?? null);
+
+        if ($average === null) {
+            respond(422, ['status' => 'error', 'message' => 'A grade is required before this student can be verified.']);
+        }
+
+        if ($average < 75) {
+            respond(422, ['status' => 'error', 'message' => 'Students with a failing grade cannot be verified.']);
+        }
+    }
+
     $actionName = '';
     if ($data['verified']) {
         $verificationStmt = $pdo->prepare("

@@ -144,7 +144,9 @@ if (!function_exists('getDepEdDescriptor')) {
 }
 
 // 4. Fetch Active Student Roster and Term Grades
-$males   = []; $females = [];
+$males = [];
+$females = [];
+$na_students = [];
 
 if ($section_id > 0) {
     // Fetch Males
@@ -170,7 +172,7 @@ if ($section_id > 0) {
             WHERE assignment_id = :assignment_id
             GROUP BY student_id, assignment_id
         ) ts ON u.id = ts.student_id
-        WHERE u.section_id = :section_id AND u.role = 'student' AND (sp.gender = 'Male' OR sp.gender IS NULL)
+        WHERE u.section_id = :section_id AND u.role = 'student' AND sp.gender = 'Male'
         ORDER BY u.full_name ASC
     ");
     $m_stmt->execute(['section_id' => $section_id, 'assignment_id' => $assignment_id]);
@@ -204,6 +206,35 @@ if ($section_id > 0) {
     ");
     $f_stmt->execute(['section_id' => $section_id, 'assignment_id' => $assignment_id]);
     $females = $f_stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $na_stmt = $pdo->prepare("
+        SELECT u.id, u.full_name AS name,
+               ts.term1_transmuted AS term1,
+               ts.term2_transmuted AS term2,
+               ts.term3_transmuted AS term3,
+               ts.final_grade,
+               ts.letter_grade,
+               ts.remarks
+        FROM users u
+        LEFT JOIN student_profiles sp ON u.id = sp.user_id
+        LEFT JOIN (
+            SELECT student_id, assignment_id,
+                   MAX(term1_transmuted) AS term1_transmuted,
+                   MAX(term2_transmuted) AS term2_transmuted,
+                   MAX(term3_transmuted) AS term3_transmuted,
+                   MAX(final_grade) AS final_grade,
+                   MAX(letter_grade) AS letter_grade,
+                   MAX(remarks) AS remarks
+            FROM ecr_term_summaries
+            WHERE assignment_id = :assignment_id
+            GROUP BY student_id, assignment_id
+        ) ts ON u.id = ts.student_id
+        WHERE u.section_id = :section_id AND u.role = 'student'
+          AND (sp.gender = 'N/A' OR sp.gender IS NULL)
+        ORDER BY u.full_name ASC
+    ");
+    $na_stmt->execute(['section_id' => $section_id, 'assignment_id' => $assignment_id]);
+    $na_students = $na_stmt->fetchAll(PDO::FETCH_ASSOC);
 
     $verification_stmt = $pdo->prepare("
         SELECT student_id
@@ -982,6 +1013,7 @@ if ($section_id > 0) {
                                         </td>
                                         <td>
                                             <?php $promotion_verified = isset($verified_student_ids[(int)$student['id']]); ?>
+                                            <?php $promotion_blocked = $average === null || $remarks === 'FAILED'; ?>
                                             <span class="promotion-status <?= $promotion_verified ? 'verified' : 'unverified' ?>">
                                                 <?= $promotion_verified ? 'Qualified to move up / graduate' : 'Not verified' ?>
                                             </span>
@@ -990,6 +1022,8 @@ if ($section_id > 0) {
                                                 class="promotion-toggle"
                                                 data-student-id="<?= (int)$student['id'] ?>"
                                                 data-verified="<?= $promotion_verified ? '1' : '0' ?>"
+                                                data-ineligible="<?= $promotion_blocked ? '1' : '0' ?>"
+                                                <?= $promotion_blocked && !$promotion_verified ? 'disabled title="' . ($average === null ? 'A grade is required before this student can be verified.' : 'Students with a failing grade cannot be verified.') . '"' : '' ?>
                                                 onclick="togglePromotionVerification(this)"
                                             ><?= $promotion_verified ? 'Undo verification' : 'Verify qualification' ?></button>
                                         </td>
@@ -1038,6 +1072,7 @@ if ($section_id > 0) {
                                         </td>
                                         <td>
                                             <?php $promotion_verified = isset($verified_student_ids[(int)$student['id']]); ?>
+                                            <?php $promotion_blocked = $average === null || $remarks === 'FAILED'; ?>
                                             <span class="promotion-status <?= $promotion_verified ? 'verified' : 'unverified' ?>">
                                                 <?= $promotion_verified ? 'Qualified to move up / graduate' : 'Not verified' ?>
                                             </span>
@@ -1046,6 +1081,65 @@ if ($section_id > 0) {
                                                 class="promotion-toggle"
                                                 data-student-id="<?= (int)$student['id'] ?>"
                                                 data-verified="<?= $promotion_verified ? '1' : '0' ?>"
+                                                data-ineligible="<?= $promotion_blocked ? '1' : '0' ?>"
+                                                <?= $promotion_blocked && !$promotion_verified ? 'disabled title="' . ($average === null ? 'A grade is required before this student can be verified.' : 'Students with a failing grade cannot be verified.') . '"' : '' ?>
+                                                onclick="togglePromotionVerification(this)"
+                                            ><?= $promotion_verified ? 'Undo verification' : 'Verify qualification' ?></button>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
+
+                            <!-- N/A LEARNERS -->
+                            <tr class="group-header">
+                                <td colspan="8">N/A LEARNERS</td>
+                            </tr>
+                            <?php if (empty($na_students)): ?>
+                                <tr>
+                                    <td colspan="8" style="padding: 12px !important; color: #94a3b8; text-align: center;">No learners with N/A gender enrolled in this section.</td>
+                                </tr>
+                            <?php else: ?>
+                                <?php foreach ($na_students as $index => $student): ?>
+                                    <?php
+                                        $t1 = $student['term1'] ?? null;
+                                        $t2 = $student['term2'] ?? null;
+                                        $t3 = $student['term3'] ?? null;
+                                        $validTerms = array_filter([$t1, $t2, $t3], fn($v) => $v !== null);
+                                        $average = count($validTerms) > 0 ? round(array_sum($validTerms) / count($validTerms), 2) : ($student['final_grade'] ?? null);
+                                        $letter = $average !== null ? getDepEdDescriptor($average) : '-';
+                                        $remarks = $average !== null ? ($average >= 75 ? 'PASSED' : 'FAILED') : '-';
+                                    ?>
+                                    <tr class="summary-row" data-id="<?= $student['id'] ?>">
+                                        <td class="col-sticky-name" title="<?= htmlspecialchars($student['name']) ?>">
+                                            <?= ($index + 1) . '. ' . htmlspecialchars($student['name']) ?>
+                                        </td>
+                                        <td><?= $t1 !== null ? number_format($t1, 0) : '-' ?></td>
+                                        <td><?= $t2 !== null ? number_format($t2, 0) : '-' ?></td>
+                                        <td><?= $t3 !== null ? number_format($t3, 0) : '-' ?></td>
+                                        <td class="cell-final"><?= $average !== null ? number_format($average, 2) : '-' ?></td>
+                                        <td style="color: #64748b; font-weight: 600;"><?= htmlspecialchars($letter) ?></td>
+                                        <td>
+                                            <?php if ($remarks === 'PASSED'): ?>
+                                                <span class="badge-remark passed">Passed</span>
+                                            <?php elseif ($remarks === 'FAILED'): ?>
+                                                <span class="badge-remark failed">Failed</span>
+                                            <?php else: ?>
+                                                <span style="color: #94a3b8;">-</span>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td>
+                                            <?php $promotion_verified = isset($verified_student_ids[(int)$student['id']]); ?>
+                                            <?php $promotion_blocked = $average === null || $remarks === 'FAILED'; ?>
+                                            <span class="promotion-status <?= $promotion_verified ? 'verified' : 'unverified' ?>">
+                                                <?= $promotion_verified ? 'Qualified to move up / graduate' : 'Not verified' ?>
+                                            </span>
+                                            <button
+                                                type="button"
+                                                class="promotion-toggle"
+                                                data-student-id="<?= (int)$student['id'] ?>"
+                                                data-verified="<?= $promotion_verified ? '1' : '0' ?>"
+                                                data-ineligible="<?= $promotion_blocked ? '1' : '0' ?>"
+                                                <?= $promotion_blocked && !$promotion_verified ? 'disabled title="' . ($average === null ? 'A grade is required before this student can be verified.' : 'Students with a failing grade cannot be verified.') . '"' : '' ?>
                                                 onclick="togglePromotionVerification(this)"
                                             ><?= $promotion_verified ? 'Undo verification' : 'Verify qualification' ?></button>
                                         </td>
@@ -1111,7 +1205,7 @@ if ($section_id > 0) {
             } catch (error) {
                 alert(error.message);
             } finally {
-                button.disabled = false;
+                button.disabled = button.dataset.ineligible === '1' && button.dataset.verified !== '1';
             }
         }
     </script>

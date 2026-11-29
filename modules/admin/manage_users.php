@@ -12,7 +12,7 @@ if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
-$min_age_date = date('Y-m-d', strtotime('-16 years'));
+$max_birthdate = date('Y-m-d');
 
 $where_clause = "WHERE u.role NOT IN ('super_admin', 'archived')";
 if (isset($_GET['filter']) && $_GET['filter'] === 'reset_requests') {
@@ -503,7 +503,7 @@ $sections_dropdown = $conn->query("SELECT id, section_name, grade_level FROM sec
                     </div>
                     <div><label>Gender</label><select name="gender" id="prof_gender"><option value="N/A" selected>N/A</option><option value="Male">Male</option><option value="Female">Female</option></select></div>
                     <div><label>Birthdate</label>
-                        <input type="date" name="birthdate" id="prof_bday" max="<?php echo $min_age_date; ?>" required>
+                        <input type="date" name="birthdate" id="prof_bday" max="<?php echo $max_birthdate; ?>" required>
                     </div>
                     <div><label>Contact No.</label><input type="text" name="contact_no" id="prof_contact"></div>
                     <div class="full-width"><label>Address</label><textarea name="address" id="prof_address" rows="2"></textarea></div>

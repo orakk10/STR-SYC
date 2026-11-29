@@ -2,6 +2,7 @@
 session_start();
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../core/GraduateArchive.php';
+require_once __DIR__ . '/../../core/PromotionVerification.php';
 
 if (!isset($_SESSION['user_id']) || ($_SESSION['role'] ?? '') !== 'admin') {
     header('Location: ../../manifest/login.php');
@@ -16,17 +17,80 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 $conn = getDBConnection();
 
 try {
+    ensurePromotionVerificationTable($conn);
     $conn->beginTransaction();
 
-    $activeStudents = $conn->query("
+    $archiveCandidates = $conn->query("
         SELECT u.id, u.lrn, u.username, u.full_name, u.section_id,
-               s.strand_id, s.academic_year
+               s.strand_id, s.academic_year,
+               sa.id AS assignment_id,
+               pv.student_id AS verified_student_id,
+               grades.term1_transmuted, grades.term2_transmuted,
+               grades.term3_transmuted, grades.final_grade
         FROM users u
         INNER JOIN sections s ON s.id = u.section_id
+        LEFT JOIN subject_assignments sa ON sa.section_id = s.id
+        LEFT JOIN ecr_promotion_verifications_by_assignment pv
+            ON pv.student_id = u.id AND pv.assignment_id = sa.id
+        LEFT JOIN (
+            SELECT student_id, assignment_id,
+                   MAX(term1_transmuted) AS term1_transmuted,
+                   MAX(term2_transmuted) AS term2_transmuted,
+                   MAX(term3_transmuted) AS term3_transmuted,
+                   MAX(final_grade) AS final_grade
+            FROM ecr_term_summaries
+            GROUP BY student_id, assignment_id
+        ) grades ON grades.student_id = u.id AND grades.assignment_id = sa.id
         WHERE u.role = 'student' AND s.grade_level = 12
-        ORDER BY u.id
+        ORDER BY u.id, sa.id
         FOR UPDATE
     ")->fetchAll(PDO::FETCH_ASSOC);
+
+    $students = [];
+    foreach ($archiveCandidates as $candidate) {
+        $studentId = (int) $candidate['id'];
+        if (!isset($students[$studentId])) {
+            $students[$studentId] = [
+                'student' => $candidate,
+                'assignment_count' => 0,
+                'eligible' => true,
+            ];
+        }
+
+        if ($candidate['assignment_id'] === null) {
+            $students[$studentId]['eligible'] = false;
+            continue;
+        }
+
+        $students[$studentId]['assignment_count']++;
+        if ($candidate['verified_student_id'] === null) {
+            $students[$studentId]['eligible'] = false;
+            continue;
+        }
+
+        $termGrades = array_filter(
+            [
+                $candidate['term1_transmuted'],
+                $candidate['term2_transmuted'],
+                $candidate['term3_transmuted'],
+            ],
+            static fn($grade) => $grade !== null
+        );
+        $finalGrade = count($termGrades) > 0
+            ? round(array_sum($termGrades) / count($termGrades), 2)
+            : ($candidate['final_grade'] !== null ? (float) $candidate['final_grade'] : null);
+
+        if ($finalGrade === null || $finalGrade < 75) {
+            $students[$studentId]['eligible'] = false;
+        }
+    }
+
+    $activeStudents = [];
+    foreach ($students as $student) {
+        if ($student['eligible'] && $student['assignment_count'] > 0) {
+            $activeStudents[] = $student['student'];
+        }
+    }
 
     if (empty($activeStudents)) {
         $conn->rollBack();

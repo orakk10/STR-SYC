@@ -31,21 +31,34 @@ $grades_query = "
         s.subject_code,
         s.grade_level,
         s.term AS subject_term,
-        ets.term1_transmuted,
-        ets.term2_transmuted,
-        ets.term3_transmuted,
-        ets.final_grade,
-        ets.remarks
+        sa.academic_year,
+        MAX(ets.term1_transmuted) AS term1_transmuted,
+        MAX(ets.term2_transmuted) AS term2_transmuted,
+        MAX(ets.term3_transmuted) AS term3_transmuted,
+        MAX(ets.final_grade) AS final_grade,
+        MAX(ets.remarks) AS remarks
     FROM ecr_term_summaries ets
     INNER JOIN subject_assignments sa ON ets.assignment_id = sa.id
     INNER JOIN subjects s ON sa.subject_id = s.id
     WHERE ets.student_id = ?
+    GROUP BY
+        sa.id,
+        s.id,
+        s.subject_name,
+        s.subject_code,
+        s.grade_level,
+        s.term,
+        sa.academic_year
     ORDER BY
+        sa.academic_year DESC,
         s.grade_level ASC,
         CASE s.term
             WHEN '1st' THEN 1
             WHEN '2nd' THEN 2
             WHEN '3rd' THEN 3
+            WHEN '1st Sem' THEN 1
+            WHEN '2nd Sem' THEN 2
+            WHEN 'Full Year' THEN 3
             ELSE 4
         END ASC,
         s.subject_name ASC
@@ -59,7 +72,8 @@ $grades_matrix = [];
 foreach ($raw_grades as $row) {
     $gl = $row['grade_level'];
     $term = $row['subject_term'];
-    $grades_matrix[$gl][$term][] = $row;
+    $academic_year = $row['academic_year'] ?: 'Unspecified';
+    $grades_matrix[$gl][$academic_year][$term][] = $row;
 }
 ?>
 
@@ -357,15 +371,26 @@ foreach ($raw_grades as $row) {
             </header>
 
             <?php if (!empty($grades_matrix)): ?>
-                <?php foreach ($grades_matrix as $grade_level => $terms): ?>
+                <?php foreach ($grades_matrix as $grade_level => $academicYears): ?>
                     <div class="grade-level-section">
                         <div class="level-header">
                             <span>🎓</span> Academic Records: Grade <?php echo htmlspecialchars($grade_level); ?>
                         </div>
 
-                        <?php foreach ($terms as $term => $subjects): ?>
+                        <?php foreach ($academicYears as $academic_year => $terms): ?>
+                            <?php if ($academic_year !== 'Unspecified'): ?>
+                                <div class="semester-title" style="border-left-color:#059669;">
+                                    Academic Year <?php echo htmlspecialchars($academic_year); ?>
+                                </div>
+                            <?php endif; ?>
+                            <?php foreach ($terms as $term => $subjects): ?>
                             <div class="semester-block">
-                                <div class="semester-title"><?php echo htmlspecialchars($term); ?> Term</div>
+                                <?php
+                                $term_label = (strpos($term, 'Term') !== false || strpos($term, 'Sem') !== false || strpos($term, 'Year') !== false)
+                                    ? $term
+                                    : $term . ' Term';
+                                ?>
+                                <div class="semester-title"><?php echo htmlspecialchars($term_label); ?></div>
                                 <div class="table-container">
                                     <table class="grade-table">
                                         <thead>
@@ -388,18 +413,30 @@ foreach ($raw_grades as $row) {
                                                     <td><?php echo $row['term1_transmuted'] !== null ? number_format($row['term1_transmuted'], 1) : '-'; ?></td>
                                                     <td><?php echo $row['term2_transmuted'] !== null ? number_format($row['term2_transmuted'], 1) : '-'; ?></td>
                                                     <td><?php echo $row['term3_transmuted'] !== null ? number_format($row['term3_transmuted'], 1) : '-'; ?></td>
-                                                    <td class="final-cell"><?php echo ($row['final_grade'] !== null && $row['final_grade'] > 0) ? number_format($row['final_grade'], 1) : '-'; ?></td>
+                                                    <?php
+                                                    $term_values = array_filter([
+                                                        $row['term1_transmuted'],
+                                                        $row['term2_transmuted'],
+                                                        $row['term3_transmuted']
+                                                    ], fn($value) => $value !== null);
+                                                    $final = $row['final_grade'] !== null
+                                                        ? (float)$row['final_grade']
+                                                        : (!empty($term_values) ? round(array_sum($term_values) / count($term_values), 2) : null);
+                                                    ?>
+                                                    <td class="final-cell"><?php echo $final !== null ? number_format($final, 1) : '-'; ?></td>
                                                     <td>
                                                         <?php
-                                                        $final = $row['final_grade'] ?? 0;
-                                                        $remarks = $row['remarks'];
-
-                                                        if (empty($remarks)) {
-                                                            if ($final >= 75.0) $remarks = 'Passed';
-                                                            elseif ($final > 0 && $final < 75.0) $remarks = 'Failed';
-                                                            else $remarks = 'Pending';
+                                                        $remarks = trim((string)($row['remarks'] ?? ''));
+                                                        $remarks_lower = strtolower($remarks);
+                                                        if ($remarks_lower === 'passed') {
+                                                            $remarks = 'Passed';
+                                                        } elseif ($remarks_lower === 'failed') {
+                                                            $remarks = 'Failed';
+                                                        } elseif ($final !== null) {
+                                                            $remarks = $final >= 75.0 ? 'Passed' : 'Failed';
+                                                        } else {
+                                                            $remarks = 'Pending';
                                                         }
-
                                                         $status_class = 'status-pending';
                                                         if ($remarks == 'Passed') $status_class = 'status-passed';
                                                         if ($remarks == 'Failed') $status_class = 'status-failed';
@@ -414,6 +451,7 @@ foreach ($raw_grades as $row) {
                                     </table>
                                 </div>
                             </div>
+                        <?php endforeach; ?>
                         <?php endforeach; ?>
                     </div>
                 <?php endforeach; ?>

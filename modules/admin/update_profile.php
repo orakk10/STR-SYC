@@ -24,7 +24,19 @@ $gender = trim($_POST['gender'] ?? 'N/A');
 if ($gender === '') {
     $gender = 'N/A';
 }
-$birthdate = $_POST['birthdate'] ?? null;
+$birthdate = $_POST['birthdate'] ?? '';
+$parsed_birthdate = DateTimeImmutable::createFromFormat('!Y-m-d', $birthdate);
+$date_errors = DateTimeImmutable::getLastErrors();
+if (
+    !$parsed_birthdate ||
+    $parsed_birthdate->format('Y-m-d') !== $birthdate ||
+    ($date_errors !== false && ($date_errors['warning_count'] > 0 || $date_errors['error_count'] > 0)) ||
+    $parsed_birthdate > new DateTimeImmutable('today')
+) {
+    header('Location: manage_users.php?msg=error');
+    exit();
+}
+
 $contact_no = trim($_POST['contact_no'] ?? '');
 $address = trim($_POST['address'] ?? '');
 $guardian_name = trim($_POST['guardian_name'] ?? '');

@@ -9,6 +9,44 @@ if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'admin') {
     exit();
 }
 
+$conn->exec("
+    CREATE TABLE IF NOT EXISTS alumni_record_requests (
+        id INT(11) NOT NULL AUTO_INCREMENT,
+        alumni_id INT(11) NOT NULL,
+        record_type ENUM('SF9','SF10','Certificate') NOT NULL DEFAULT 'SF9',
+        purpose VARCHAR(255) DEFAULT NULL,
+        status ENUM('pending','approved','denied','completed') NOT NULL DEFAULT 'pending',
+        admin_notes VARCHAR(255) DEFAULT NULL,
+        requested_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+        processed_at TIMESTAMP NULL DEFAULT NULL,
+        PRIMARY KEY (id),
+        KEY alumni_id_status (alumni_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
+");
+
+$record_request_message = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'process_record_request') {
+    $request_id = (int) ($_POST['request_id'] ?? 0);
+    $status = (string) ($_POST['status'] ?? '');
+    $admin_notes = trim((string) ($_POST['admin_notes'] ?? ''));
+    if (strlen($admin_notes) > 255) {
+        $admin_notes = substr($admin_notes, 0, 255);
+    }
+    if ($request_id > 0 && in_array($status, ['approved', 'denied', 'completed'], true)) {
+        $processStmt = $conn->prepare("
+            UPDATE alumni_record_requests
+            SET status = :status, admin_notes = :admin_notes, processed_at = CURRENT_TIMESTAMP
+            WHERE id = :request_id
+        ");
+        $processStmt->execute([
+            ':status' => $status,
+            ':admin_notes' => $admin_notes !== '' ? $admin_notes : null,
+            ':request_id' => $request_id,
+        ]);
+        $record_request_message = 'The alumni record request has been updated.';
+    }
+}
+
 // Fetch archived students with Strand details
 $query = "SELECT a.*, s.strand_name 
            FROM archived_students a 
@@ -39,6 +77,18 @@ $grade12_sections = $conn->query("
     LEFT JOIN strands st ON st.id = s.strand_id
     WHERE s.grade_level = 12
     ORDER BY s.academic_year DESC, s.section_name ASC
+")->fetchAll(PDO::FETCH_ASSOC);
+
+$record_requests = $conn->query("
+    SELECT rr.id, rr.alumni_id, rr.record_type, rr.purpose, rr.status,
+           rr.admin_notes, rr.requested_at, rr.processed_at,
+           u.full_name, u.username, u.lrn
+    FROM alumni_record_requests rr
+    INNER JOIN users u ON u.id = rr.alumni_id
+    ORDER BY
+        CASE rr.status WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END,
+        rr.requested_at DESC,
+        rr.id DESC
 ")->fetchAll(PDO::FETCH_ASSOC);
 ?>
 
@@ -238,6 +288,62 @@ $grade12_sections = $conn->query("
             background: #dc2626;
         }
 
+        .record-request-panel {
+            background: white;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+            margin-bottom: 25px;
+            padding: 20px;
+            overflow-x: auto;
+        }
+
+        .record-request-panel h2 {
+            margin: 0 0 15px;
+        }
+
+        .record-request-table {
+            width: 100%;
+            border-collapse: collapse;
+            min-width: 900px;
+        }
+
+        .record-request-table th,
+        .record-request-table td {
+            border: 1px solid #e2e8f0;
+            padding: 10px;
+            text-align: left;
+            vertical-align: middle;
+        }
+
+        .record-request-table th {
+            background: #f8fafc;
+        }
+
+        .request-action-form {
+            display: grid;
+            grid-template-columns: 120px 1fr auto;
+            gap: 8px;
+        }
+
+        .request-action-form select,
+        .request-action-form input {
+            width: 100%;
+            box-sizing: border-box;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            padding: 8px;
+        }
+
+        .request-action-form button {
+            border: 0;
+            border-radius: 6px;
+            background: #2563eb;
+            color: white;
+            padding: 8px 12px;
+            cursor: pointer;
+        }
+
         /* --- BURGER TOGGLE UTILITIES --- */
         .mobile-toggle {
             display: none;
@@ -373,6 +479,7 @@ $grade12_sections = $conn->query("
                 <li><a href="admin_master_list.php">Master List</a></li>
                 <li><a href="admin_logs.php">Activity Logs</a></li>
                 <li><a href="admin_archive.php" class="active">Graduate Archive</a></li>
+                <!-- <li><a href="admin_archive.php#record-requests">Alumni Record Requests</a></li> -->
                 <li><a href="../../manifest/logout.php" class="logout">Logout</a></li>
             </ul>
         </nav>
@@ -386,7 +493,7 @@ $grade12_sections = $conn->query("
             <?php if (isset($_GET['status'])): ?>
                 <?php
                     $statusMessages = [
-                        'archived' => ['Grade 12 archive completed. Alumni batch years were taken from their sections’ academic years; existing archive records were updated, not duplicated.', '#dcfce7', '#166534', '#bbf7d0'],
+                        'archived' => ['Eligible Grade 12 students were archived. Students must be verified for every subject assignment and have a passing grade (75+) in each; all others remain active.', '#dcfce7', '#166534', '#bbf7d0'],
                         'promoted' => ['Students verified for every subject assignment were moved to Grade 12. Students missing any verification remained in Grade 11.', '#dcfce7', '#166534', '#bbf7d0'],
                         'no_students' => ['No eligible students were found for that operation. No records were changed.', '#fffbeb', '#92400e', '#fef3c7'],
                         'restored' => ['Student account restored successfully.', '#dcfce7', '#166534', '#bbf7d0'],
@@ -401,12 +508,63 @@ $grade12_sections = $conn->query("
                 <?php endif; ?>
             <?php endif; ?>
 
+            <?php if ($record_request_message): ?>
+                <div role="status" style="background:#dcfce7;color:#166534;padding:15px;border-radius:8px;margin-bottom:20px;border:1px solid #bbf7d0;">
+                    <?php echo htmlspecialchars($record_request_message, ENT_QUOTES, 'UTF-8'); ?>
+                </div>
+            <?php endif; ?>
+
+            <section class="record-request-panel" id="record-requests">
+                <h2>Alumni Record Requests</h2>
+                <?php if (!empty($record_requests)): ?>
+                    <table class="record-request-table">
+                        <thead>
+                            <tr>
+                                <th>Alumni</th>
+                                <th>LRN</th>
+                                <th>Record</th>
+                                <th>Purpose</th>
+                                <th>Requested</th>
+                                <th>Status / Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($record_requests as $request): ?>
+                                <tr>
+                                    <td><strong><?php echo htmlspecialchars($request['full_name'], ENT_QUOTES, 'UTF-8'); ?></strong><br><?php echo htmlspecialchars($request['username'], ENT_QUOTES, 'UTF-8'); ?></td>
+                                    <td><?php echo htmlspecialchars($request['lrn'] ?: 'N/A', ENT_QUOTES, 'UTF-8'); ?></td>
+                                    <td><?php echo htmlspecialchars($request['record_type'], ENT_QUOTES, 'UTF-8'); ?></td>
+                                    <td><?php echo htmlspecialchars($request['purpose'] ?: 'Not specified', ENT_QUOTES, 'UTF-8'); ?></td>
+                                    <td><?php echo htmlspecialchars($request['requested_at'], ENT_QUOTES, 'UTF-8'); ?></td>
+                                    <td>
+                                        <form method="post" class="request-action-form">
+                                            <input type="hidden" name="action" value="process_record_request">
+                                            <input type="hidden" name="request_id" value="<?php echo (int) $request['id']; ?>">
+                                            <select name="status" aria-label="Request status">
+                                                <option value="pending" <?php echo $request['status'] === 'pending' ? 'selected' : 'disabled'; ?>>Pending</option>
+                                                <option value="approved" <?php echo $request['status'] === 'approved' ? 'selected' : ''; ?>>Approved</option>
+                                                <option value="denied" <?php echo $request['status'] === 'denied' ? 'selected' : ''; ?>>Denied</option>
+                                                <option value="completed" <?php echo $request['status'] === 'completed' ? 'selected' : ''; ?>>Completed</option>
+                                            </select>
+                                            <input type="text" name="admin_notes" maxlength="255" value="<?php echo htmlspecialchars($request['admin_notes'] ?: '', ENT_QUOTES, 'UTF-8'); ?>" placeholder="Admin notes">
+                                            <button type="submit">Update</button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                <?php else: ?>
+                    <p>No alumni record requests have been submitted.</p>
+                <?php endif; ?>
+            </section>
+
             <div class="archive-banner">
                 <div>
                     <h3 style="margin: 0; font-size: 1.2rem;">Run End-of-Year Archive</h3>
-                    <p style="margin: 5px 0 0; opacity: 0.8; font-size: 0.9rem;">This archives currently active Grade 12 students as alumni. Each graduate’s batch year is taken from their section’s academic year; Grade 11 students remain active.</p>
+                    <p style="margin: 5px 0 0; opacity: 0.8; font-size: 0.9rem;">Only active Grade 12 students verified for every subject assignment and passing (75+) in each subject are archived as alumni. All others remain active. Batch year comes from each section’s academic year.</p>
                 </div>
-                <form action="process_archive.php" method="POST" data-confirm-title="Confirm Archiving" data-confirm-label="Start Archiving" data-confirm-variant="danger" data-confirm-message="Archive all currently active Grade 12 students as alumni using each section academic year?">
+                <form action="process_archive.php" method="POST" data-confirm-title="Confirm Archiving" data-confirm-label="Start Archiving" data-confirm-variant="danger" data-confirm-message="Archive eligible Grade 12 students who are verified for every subject and have passing grades (75+) in each subject? Other students will remain active.">
                     <button type="submit" name="trigger_archive" class="btn-run-archive">📦 Start Archiving</button>
                 </form>
             </div>

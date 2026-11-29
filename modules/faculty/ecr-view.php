@@ -294,15 +294,16 @@ $qa_list = !empty($db_components['QA']) ? $db_components['QA'] : array_fill(1, 1
 $total_grid_columns = 1 + count($ww_list) + 2 + count($pt_list) + 2 + count($qa_list) + 2 + 4;
 
 // 7. Fetch Section Students (Split by Gender)
-$males   = [];
+$males = [];
 $females = [];
+$na_students = [];
 
 if ($section_id > 0) {
     $m_stmt = $pdo->prepare("
         SELECT u.id, u.full_name AS name 
         FROM users u
         LEFT JOIN student_profiles sp ON u.id = sp.user_id
-        WHERE u.section_id = :section_id AND u.role = 'student' AND (sp.gender = 'Male' OR sp.gender IS NULL)
+        WHERE u.section_id = :section_id AND u.role = 'student' AND sp.gender = 'Male'
         ORDER BY u.full_name ASC
     ");
     $m_stmt->execute(['section_id' => $section_id]);
@@ -317,6 +318,17 @@ if ($section_id > 0) {
     ");
     $f_stmt->execute(['section_id' => $section_id]);
     $females = $f_stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $na_stmt = $pdo->prepare("
+        SELECT u.id, u.full_name AS name
+        FROM users u
+        LEFT JOIN student_profiles sp ON u.id = sp.user_id
+        WHERE u.section_id = :section_id AND u.role = 'student'
+          AND (sp.gender = 'N/A' OR sp.gender IS NULL)
+        ORDER BY u.full_name ASC
+    ");
+    $na_stmt->execute(['section_id' => $section_id]);
+    $na_students = $na_stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 ?>
 
@@ -1231,6 +1243,67 @@ if ($section_id > 0) {
                                     </tr>
                                 <?php endforeach; ?>
                             <?php endif; ?>
+
+                            <!-- N/A SECTION -->
+                            <tr class="group-header">
+                                <td colspan="<?= $total_grid_columns ?>">N/A LEARNERS</td>
+                            </tr>
+                            <?php if (empty($na_students)): ?>
+                                <tr>
+                                    <td colspan="<?= $total_grid_columns ?>" style="padding: 10px !important; color: #94a3b8;">No learners with N/A gender registered in this section.</td>
+                                </tr>
+                            <?php else: ?>
+                                <?php foreach ($na_students as $index => $student): ?>
+                                    <tr class="student-row" data-student-id="<?= $student['id'] ?>">
+                                        <td class="col-sticky-name" title="<?= htmlspecialchars($student['name']) ?>">
+                                            <?= ($index + 1) . '. ' . htmlspecialchars($student['name']) ?>
+                                        </td>
+                                        <?php foreach ($ww_list as $task_num => $comp): ?>
+                                            <td>
+                                                <input type="number" min="0" max="100" class="score-input"
+                                                       data-category="WW"
+                                                       data-task-number="<?= $task_num ?>"
+                                                       data-component-id="<?= $comp['id'] ?? $task_num ?>"
+                                                       data-student-id="<?= $student['id'] ?>"
+                                                       value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
+                                                       <?= $term_is_read_only ? 'readonly' : '' ?>>
+                                            </td>
+                                        <?php endforeach; ?>
+                                        <td class="ps-cell cell-calc" data-category="WW">0.00</td>
+                                        <td class="ws-cell cell-calc" data-category="WW" style="font-weight: 600;">0.00</td>
+                                        <?php foreach ($pt_list as $task_num => $comp): ?>
+                                            <td>
+                                                <input type="number" min="0" max="100" class="score-input"
+                                                       data-category="PT"
+                                                       data-task-number="<?= $task_num ?>"
+                                                       data-component-id="<?= $comp['id'] ?? ($task_num + 8) ?>"
+                                                       data-student-id="<?= $student['id'] ?>"
+                                                       value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
+                                                       <?= $term_is_read_only ? 'readonly' : '' ?>>
+                                            </td>
+                                        <?php endforeach; ?>
+                                        <td class="ps-cell cell-calc" data-category="PT">0.00</td>
+                                        <td class="ws-cell cell-calc" data-category="PT" style="font-weight: 600;">0.00</td>
+                                        <?php foreach ($qa_list as $task_num => $comp): ?>
+                                            <td>
+                                                <input type="number" min="0" max="100" class="score-input"
+                                                       data-category="QA"
+                                                       data-task-number="<?= $task_num ?>"
+                                                       data-component-id="<?= $comp['id'] ?? ($task_num + 14) ?>"
+                                                       data-student-id="<?= $student['id'] ?>"
+                                                       value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
+                                                       <?= $term_is_read_only ? 'readonly' : '' ?>>
+                                            </td>
+                                        <?php endforeach; ?>
+                                        <td class="ps-cell cell-calc" data-category="QA">0.00</td>
+                                        <td class="ws-cell cell-calc" data-category="QA" style="font-weight: 600;">0.00</td>
+                                        <td class="initial-grade-cell cell-calc" style="font-weight: 600;">0.00</td>
+                                        <td class="transmuted-grade-cell cell-transmuted">60</td>
+                                        <td class="descriptor-cell" style="font-size: 0.68rem; color: #64748b;">DNM</td>
+                                        <td><span class="remark-cell badge-remark failed">Failed</span></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
                         </tbody>
                     </table>
                 </div>
@@ -1240,6 +1313,7 @@ if ($section_id > 0) {
 
     <!-- JavaScript Handlers -->
     <script src="../../assets/js/app.js"></script>
+    <script src="../../assets/js/admin-form-confirmation.js"></script>
     <script src="../../assets/js/ecr-grid.js?v=<?= filemtime(__DIR__ . '/../../assets/js/ecr-grid.js') ?>"></script>
     <script>
         function toggleSidebar() {

@@ -14,6 +14,9 @@ if (empty($_SESSION['csrf_token'])) {
 }
 
 $message = "";
+$earliest_schedule_time = '06:00';
+$latest_schedule_time = '17:00';
+$schedule_days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 // 2. Handle Schedule Creation and Updates with Room & Section Conflict Checks
 if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['add_schedule'])) {
@@ -25,7 +28,21 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['add_schedule'])) {
     $start      = $_POST['start_time'] ?? '';
     $end        = $_POST['end_time'] ?? '';
     $room       = trim($_POST['room_number'] ?? '');
-    $valid_days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    $valid_days = $schedule_days;
+    $repeat_selected_days = ($_POST['repeat_selected_days'] ?? '') === '1';
+    $selected_days_input = $_POST['schedule_days'] ?? [];
+    $selected_days = [];
+    $selected_days_are_valid = is_array($selected_days_input);
+    if (is_array($selected_days_input)) {
+        foreach ($selected_days_input as $selected_day) {
+            if (is_string($selected_day) && in_array($selected_day, $valid_days, true)) {
+                $selected_days[] = $selected_day;
+            } else {
+                $selected_days_are_valid = false;
+            }
+        }
+    }
+    $selected_days = array_values(array_unique($selected_days));
 
     if (
         empty($_SESSION['csrf_token'])
@@ -52,11 +69,16 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['add_schedule'])) {
 
     if ($message === "" && (!$section_id || !$subject_id || $room === '')) {
         $message = "missing_fields";
-    } elseif ($message === "" && !in_array($day, $valid_days, true)) {
+    } elseif ($message === "" && (
+        ($repeat_selected_days && (!$selected_days_are_valid || !$selected_days))
+        || (!$repeat_selected_days && !in_array($day, $valid_days, true))
+    )) {
         $message = "invalid_day";
     } elseif ($message === "" && (
         !preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $start)
         || !preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $end)
+        || $start < $earliest_schedule_time
+        || $end > $latest_schedule_time
         || $end <= $start
     )) {
         $message = "invalid_time";
@@ -105,6 +127,71 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['add_schedule'])) {
         if ($faculty_id === false) {
             $message = "invalid_subject";
         } else {
+            $days_to_schedule = $repeat_selected_days ? $selected_days : [$day];
+            $matching_group_by_day = [];
+            $excluded_schedule_ids = [];
+
+            if ($schedule_id > 0 && $repeat_selected_days) {
+                $group_source_stmt = $conn->prepare("
+                    SELECT section_id, subject_id, start_time, end_time, room_number
+                    FROM schedules
+                    WHERE id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM resource_archives ra
+                          WHERE ra.resource_type = 'schedule' AND ra.resource_id = schedules.id
+                      )
+                    LIMIT 1
+                ");
+                $group_source_stmt->execute([$schedule_id]);
+                $group_source = $group_source_stmt->fetch(PDO::FETCH_ASSOC);
+
+                if (!$group_source) {
+                    $message = "invalid_schedule";
+                } else {
+                    $group_stmt = $conn->prepare("
+                        SELECT id, day_of_week
+                        FROM schedules
+                        WHERE section_id = :section_id
+                          AND subject_id = :subject_id
+                          AND start_time = :start_time
+                          AND end_time = :end_time
+                          AND LOWER(TRIM(room_number)) = LOWER(TRIM(:room))
+                          AND day_of_week IN ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM resource_archives ra
+                              WHERE ra.resource_type = 'schedule' AND ra.resource_id = schedules.id
+                          )
+                    ");
+                    $group_stmt->execute([
+                        ':section_id' => $group_source['section_id'],
+                        ':subject_id' => $group_source['subject_id'],
+                        ':start_time' => $group_source['start_time'],
+                        ':end_time' => $group_source['end_time'],
+                        ':room' => $group_source['room_number'],
+                    ]);
+                    foreach ($group_stmt->fetchAll(PDO::FETCH_ASSOC) as $group_record) {
+                        $group_day = $group_record['day_of_week'];
+                        $group_id = (int) $group_record['id'];
+                        $matching_group_by_day[$group_day][] = $group_id;
+                        $excluded_schedule_ids[] = $group_id;
+                    }
+                }
+            } elseif ($schedule_id > 0) {
+                $excluded_schedule_ids[] = $schedule_id;
+            }
+
+            $schedule_exclusion = '';
+            $exclusion_parameters = [];
+            if ($excluded_schedule_ids) {
+                $exclusion_placeholders = [];
+                foreach (array_values(array_unique($excluded_schedule_ids)) as $index => $excluded_id) {
+                    $placeholder = ':excluded_schedule_' . $index;
+                    $exclusion_placeholders[] = $placeholder;
+                    $exclusion_parameters[$placeholder] = $excluded_id;
+                }
+                $schedule_exclusion = 'AND sch.id NOT IN (' . implode(', ', $exclusion_placeholders) . ')';
+            }
+
             $check_query = "
                 SELECT sch.section_id, sch.room_number,
                     EXISTS (
@@ -185,25 +272,31 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['add_schedule'])) {
                                 )
                         )
                     )
-                    AND sch.id <> :schedule_id
+                    {$schedule_exclusion}
                     AND sch.start_time < :end_time AND sch.end_time > :start_time
                 LIMIT 1
             ";
 
             $check_stmt = $conn->prepare($check_query);
-            $check_stmt->execute([
-                ':day' => $day,
-                ':section_id' => $section_id,
-                ':room' => $room,
-                ':end_time' => $end,
-                ':start_time' => $start,
-                ':faculty_id_select' => $faculty_id,
-                ':faculty_id_match' => $faculty_id,
-                ':schedule_id' => $schedule_id ?: 0,
-            ]);
-            $conflict = $check_stmt->fetch(PDO::FETCH_ASSOC);
+            $conflict = false;
+            foreach ($days_to_schedule as $target_day) {
+                $check_parameters = array_merge([
+                    ':day' => $target_day,
+                    ':section_id' => $section_id,
+                    ':room' => $room,
+                    ':end_time' => $end,
+                    ':start_time' => $start,
+                    ':faculty_id_select' => $faculty_id,
+                    ':faculty_id_match' => $faculty_id,
+                ], $exclusion_parameters);
+                $check_stmt->execute($check_parameters);
+                $conflict = $check_stmt->fetch(PDO::FETCH_ASSOC);
+                if ($conflict) {
+                    break;
+                }
+            }
 
-            if ($conflict) {
+            if ($message === "" && $conflict) {
                 if ((int) $conflict['section_id'] === $section_id) {
                     $message = "section_conflict";
                 } elseif (strcasecmp($conflict['room_number'], $room) === 0) {
@@ -211,11 +304,85 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['add_schedule'])) {
                 } elseif ((int) $conflict['faculty_conflict'] === 1) {
                     $message = "faculty_conflict";
                 }
-            } else {
+            } elseif ($message === "") {
                 try {
                     $conn->beginTransaction();
 
-                    if ($schedule_id > 0) {
+                    if ($repeat_selected_days) {
+                        $update_schedule_stmt = $conn->prepare("
+                            UPDATE schedules
+                            SET section_id = :section_id, subject_id = :subject_id,
+                                day_of_week = :day, start_time = :start_time,
+                                end_time = :end_time, room_number = :room
+                            WHERE id = :schedule_id
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM resource_archives ra
+                                  WHERE ra.resource_type = 'schedule' AND ra.resource_id = schedules.id
+                              )
+                        ");
+                        $insert_schedule_stmt = $conn->prepare("
+                            INSERT INTO schedules (section_id, subject_id, day_of_week, start_time, end_time, room_number)
+                            VALUES (:section_id, :subject_id, :day, :start_time, :end_time, :room)
+                        ");
+                        $archive_schedule_stmt = $conn->prepare("
+                            INSERT INTO resource_archives (resource_type, resource_id, archived_by)
+                            VALUES ('schedule', ?, ?)
+                        ");
+                        $still_active_stmt = $conn->prepare("
+                            SELECT id FROM schedules
+                            WHERE id = ?
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM resource_archives ra
+                                  WHERE ra.resource_type = 'schedule' AND ra.resource_id = schedules.id
+                              )
+                            LIMIT 1
+                        ");
+
+                        foreach ($valid_days as $target_day) {
+                            $matching_schedule_ids = $matching_group_by_day[$target_day] ?? [];
+                            if ($matching_schedule_ids) {
+                                if (in_array($target_day, $days_to_schedule, true)) {
+                                    foreach ($matching_schedule_ids as $matching_schedule_id) {
+                                        $update_schedule_stmt->execute([
+                                            ':section_id' => $section_id,
+                                            ':subject_id' => $subject_id,
+                                            ':day' => $target_day,
+                                            ':start_time' => $start,
+                                            ':end_time' => $end,
+                                            ':room' => $room,
+                                            ':schedule_id' => $matching_schedule_id,
+                                        ]);
+                                        if ($update_schedule_stmt->rowCount() === 0) {
+                                            $still_active_stmt->execute([$matching_schedule_id]);
+                                            if (!$still_active_stmt->fetchColumn()) {
+                                                throw new RuntimeException('A selected-day schedule is no longer available to update.');
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    foreach ($matching_schedule_ids as $matching_schedule_id) {
+                                        $archive_schedule_stmt->execute([
+                                            $matching_schedule_id,
+                                            (int) $_SESSION['user_id'],
+                                        ]);
+                                    }
+                                }
+                            } elseif (in_array($target_day, $days_to_schedule, true)) {
+                                $insert_schedule_stmt->execute([
+                                    ':section_id' => $section_id,
+                                    ':subject_id' => $subject_id,
+                                    ':day' => $target_day,
+                                    ':start_time' => $start,
+                                    ':end_time' => $end,
+                                    ':room' => $room,
+                                ]);
+                            }
+                        }
+                        $action = ($schedule_id > 0 ? 'Synchronized' : 'Created')
+                            . " schedules for selected days (" . implode(', ', $days_to_schedule)
+                            . ") for section {$section_id}, subject {$subject_id}.";
+                        $message = $schedule_id > 0 ? 'schedule_updated' : 'success';
+                    } elseif ($schedule_id > 0) {
                         $stmt = $conn->prepare("
                             UPDATE schedules
                             SET section_id = :section_id, subject_id = :subject_id,
@@ -407,6 +574,37 @@ $sched_query .= " ORDER BY FIELD(day_of_week, 'Monday', 'Tuesday', 'Wednesday', 
 $sched_stmt = $conn->prepare($sched_query);
 $sched_stmt->execute($params);
 $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
+$matching_schedule_groups = [];
+foreach ($schedules as $schedule_row) {
+    if (!in_array($schedule_row['day_of_week'], $schedule_days, true)) {
+        continue;
+    }
+
+    $group_key = implode('|', [
+        (int) $schedule_row['section_id'],
+        (int) $schedule_row['subject_id'],
+        substr($schedule_row['start_time'], 0, 5),
+        substr($schedule_row['end_time'], 0, 5),
+        strtolower(trim((string) ($schedule_row['room_number'] ?? ''))),
+    ]);
+    $matching_schedule_groups[$group_key][$schedule_row['day_of_week']][] = (int) $schedule_row['id'];
+}
+$selected_days_by_schedule_id = [];
+foreach ($matching_schedule_groups as $matching_schedule_group) {
+    $matching_days = [];
+    foreach ($schedule_days as $schedule_day) {
+        if (!empty($matching_schedule_group[$schedule_day])) {
+            $matching_days[] = $schedule_day;
+        }
+    }
+    if (count($matching_days) > 1) {
+        foreach ($matching_days as $matching_day) {
+            foreach ($matching_schedule_group[$matching_day] as $schedule_id) {
+                $selected_days_by_schedule_id[$schedule_id] = $matching_days;
+            }
+        }
+    }
+}
 ?>
 
 <!DOCTYPE html>
@@ -596,6 +794,315 @@ $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
             border-radius: 8px; 
             font-family: inherit; 
         }
+        .schedule-time-panel {
+            margin-bottom: 15px;
+            padding: 15px;
+            border: 1px solid #dbeafe;
+            border-radius: 12px;
+            background: linear-gradient(135deg, #f8fbff, #eff6ff);
+        }
+        .schedule-time-heading {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 10px;
+            margin-bottom: 14px;
+        }
+        .schedule-time-heading h4 {
+            margin: 0;
+            color: #1e3a8a;
+            font-size: 0.95rem;
+        }
+        .schedule-time-heading p {
+            margin: 4px 0 0;
+            color: #64748b;
+            font-size: 0.75rem;
+            line-height: 1.4;
+        }
+        .schedule-time-window {
+            flex: 0 0 auto;
+            padding: 5px 8px;
+            border-radius: 999px;
+            background: #dbeafe;
+            color: #1d4ed8;
+            font-size: 0.7rem;
+            font-weight: 700;
+        }
+        .schedule-time-fields {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px;
+        }
+        .schedule-time-field label {
+            display: block;
+            margin-bottom: 6px;
+            color: #475569;
+            font-size: 0.7rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+        }
+        .schedule-day-selection {
+            margin: -4px 0 15px;
+        }
+        .schedule-day-selection-toggle {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin: 0;
+            color: #334155;
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .schedule-day-selection-toggle input {
+            width: 16px;
+            height: 16px;
+            margin: 0;
+            accent-color: #2563eb;
+        }
+        .schedule-day-selection > small {
+            display: block;
+            margin: 5px 0 0 24px;
+            color: #64748b;
+            font-size: 0.72rem;
+            line-height: 1.4;
+        }
+        .schedule-selected-days {
+            margin: 12px 0 0 24px;
+        }
+        .schedule-selected-days[hidden] {
+            display: none;
+        }
+        .schedule-selected-days-title {
+            display: block;
+            margin-bottom: 7px;
+            color: #475569;
+            font-size: 0.75rem;
+        }
+        .schedule-day-options {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 7px;
+        }
+        .schedule-day-option {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+            padding: 7px 6px;
+            border: 1px solid #e2e8f0;
+            border-radius: 7px;
+            background: #fff;
+            color: #334155;
+            font-size: 0.72rem;
+            cursor: pointer;
+        }
+        .schedule-day-option input {
+            flex: 0 0 auto;
+            width: 14px;
+            height: 14px;
+            margin: 0;
+            accent-color: #2563eb;
+        }
+        .schedule-days-error {
+            min-height: 16px;
+            margin-top: 5px;
+            color: #b91c1c;
+            font-size: 0.72rem;
+        }
+        .schedule-time-trigger {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            width: 100%;
+            min-height: 46px;
+            padding: 9px 11px;
+            border: 1px solid #cbd5e1;
+            border-radius: 9px;
+            background: #fff;
+            color: #0f172a;
+            font: inherit;
+            text-align: left;
+            cursor: pointer;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+        .schedule-time-trigger:hover,
+        .schedule-time-trigger:focus-visible {
+            border-color: #7c3aed;
+            outline: none;
+            box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.14);
+        }
+        .schedule-time-value {
+            color: #0f172a;
+            font-size: 1rem;
+            font-weight: 700;
+        }
+        .schedule-time-value.is-empty {
+            color: #94a3b8;
+            font-weight: 500;
+        }
+        .schedule-time-trigger svg {
+            flex: 0 0 auto;
+            color: #64748b;
+        }
+        .schedule-time-field small {
+            display: block;
+            margin-top: 5px;
+            color: #64748b;
+            font-size: 0.7rem;
+        }
+        @media (min-width: 1101px) {
+            .schedule-time-fields {
+                grid-template-columns: minmax(0, 1fr);
+            }
+        }
+        body.schedule-time-dialog-open {
+            overflow: hidden;
+        }
+        .schedule-time-dialog-backdrop {
+            position: fixed;
+            inset: 0;
+            z-index: 12000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            background: rgba(15, 23, 42, 0.18);
+        }
+        .schedule-time-dialog-backdrop[hidden] {
+            display: none;
+        }
+        .schedule-time-dialog {
+            width: min(440px, 100%);
+            padding: 28px 28px 18px;
+            border-radius: 8px;
+            background: #fff;
+            box-shadow: 0 18px 55px rgba(15, 23, 42, 0.22);
+        }
+        .schedule-time-dialog h2 {
+            margin: 0 0 26px;
+            color: #4b5563;
+            font-size: 1.15rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+        }
+        .schedule-time-entry {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr) 76px;
+            align-items: start;
+            gap: 9px;
+        }
+        .schedule-time-entry input {
+            box-sizing: border-box;
+            width: 100%;
+            height: 92px;
+            padding: 5px;
+            border: 2px solid #e5e7eb;
+            border-radius: 8px;
+            background: #e5e5e5;
+            color: #111827;
+            font: inherit;
+            font-size: clamp(2.5rem, 10vw, 4.5rem);
+            line-height: 1;
+            text-align: center;
+        }
+        .schedule-time-entry input:focus {
+            border-color: #6d28d9;
+            outline: none;
+            background: #fff;
+            box-shadow: 0 0 0 2px rgba(109, 40, 217, 0.12);
+        }
+        .schedule-time-entry input::placeholder {
+            color: #9ca3af;
+            opacity: 1;
+        }
+        .schedule-time-part label {
+            display: block;
+            margin-top: 7px;
+            color: #6b7280;
+            font-size: 0.9rem;
+        }
+        .schedule-time-dialog-separator {
+            padding-top: 25px;
+            color: #111827;
+            font-size: 2.5rem;
+            font-weight: 700;
+            line-height: 1;
+            text-align: center;
+        }
+        .schedule-time-period {
+            overflow: hidden;
+            border: 2px solid #d1d5db;
+            border-radius: 8px;
+        }
+        .schedule-time-period button {
+            display: block;
+            width: 100%;
+            height: 44px;
+            border: 0;
+            background: #fff;
+            color: #4b5563;
+            font: inherit;
+            font-size: 1rem;
+            cursor: pointer;
+        }
+        .schedule-time-period button + button {
+            border-top: 1px solid #d1d5db;
+        }
+        .schedule-time-period button[aria-pressed="true"] {
+            background: #f3e8ff;
+            color: #6d28d9;
+            font-weight: 700;
+        }
+        .schedule-time-error {
+            min-height: 20px;
+            margin: 10px 0 0;
+            color: #b91c1c;
+            font-size: 0.8rem;
+        }
+        .schedule-time-dialog-footer {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-top: 12px;
+        }
+        .schedule-time-dialog-clock {
+            color: #4b5563;
+        }
+        .schedule-time-dialog-actions {
+            display: flex;
+            gap: 16px;
+        }
+        .schedule-time-dialog-actions button {
+            padding: 8px 4px;
+            border: 0;
+            background: transparent;
+            color: #6d28d9;
+            font: inherit;
+            font-size: 0.95rem;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .schedule-time-dialog-actions button:hover {
+            color: #4c1d95;
+        }
+        @media (max-width: 380px) {
+            .schedule-time-dialog {
+                padding: 22px 16px 14px;
+            }
+            .schedule-time-entry {
+                grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1fr) 62px;
+                gap: 5px;
+            }
+            .schedule-time-entry input {
+                height: 76px;
+                font-size: 2.5rem;
+            }
+            .schedule-time-period button {
+                height: 36px;
+            }
+        }
         
         .btn-primary { 
             background: #2563eb; 
@@ -707,7 +1214,7 @@ $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
                     <?php if($message == "room_conflict"): ?><div class="status-msg msg-conflict">⚠ Room is already occupied by another class!</div><?php endif; ?>
                     <?php if($message == "faculty_conflict"): ?><div class="status-msg msg-conflict">⚠ The assigned teacher already has a class during this time!</div><?php endif; ?>
                     <?php if($message == "invalid_subject"): ?><div class="status-msg msg-conflict">⚠ Assign this subject to the selected section for its academic year before scheduling it.</div><?php endif; ?>
-                    <?php if($message == "invalid_time"): ?><div class="status-msg msg-conflict">⚠ End time must be later than start time.</div><?php endif; ?>
+                    <?php if($message == "invalid_time"): ?><div class="status-msg msg-conflict">⚠ Schedule times must be between 6:00 AM and 5:00 PM, and end time must be later than start time.</div><?php endif; ?>
                     <?php if($message == "invalid_day"): ?><div class="status-msg msg-conflict">⚠ Select a valid day for the schedule.</div><?php endif; ?>
                     <?php if($message == "invalid_room"): ?><div class="status-msg msg-conflict">⚠ Room number must be 50 characters or fewer.</div><?php endif; ?>
                     <?php if($message == "missing_fields"): ?><div class="status-msg msg-conflict">⚠ Complete all required schedule fields.</div><?php endif; ?>
@@ -738,7 +1245,7 @@ $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
                                 <option value="">Select a section first</option>
                             </select>
                         </div>
-                        <div class="form-group">
+                        <div class="form-group" id="scheduleSingleDayField">
                             <label>Day of Week</label>
                             <select name="day_of_week" id="scheduleDay" required>
                                 <option value="Monday">Monday</option>
@@ -749,9 +1256,57 @@ $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
                                 <option value="Saturday">Saturday</option>
                             </select>
                         </div>
-                        <div style="display:flex; gap:10px;">
-                            <div class="form-group" style="flex:1;"><label>Start</label><input type="time" name="start_time" id="scheduleStart" required></div>
-                            <div class="form-group" style="flex:1;"><label>End</label><input type="time" name="end_time" id="scheduleEnd" required></div>
+                        <div class="schedule-day-selection">
+                            <label for="repeatSelectedDays" class="schedule-day-selection-toggle">
+                                <input type="checkbox" name="repeat_selected_days" id="repeatSelectedDays" value="1">
+                                <span>Repeat on selected days</span>
+                            </label>
+                            <small>Choose any days Monday–Saturday. When editing, unchecked occurrences are archived.</small>
+                            <div class="schedule-selected-days" id="scheduleSelectedDaysPanel" hidden>
+                                <strong class="schedule-selected-days-title">Choose days</strong>
+                                <div class="schedule-day-options">
+                                    <?php foreach ($schedule_days as $schedule_day): ?>
+                                        <label class="schedule-day-option">
+                                            <input type="checkbox" name="schedule_days[]" value="<?= htmlspecialchars($schedule_day, ENT_QUOTES, 'UTF-8') ?>">
+                                            <span><?= htmlspecialchars(substr($schedule_day, 0, 3), ENT_QUOTES, 'UTF-8') ?></span>
+                                        </label>
+                                    <?php endforeach; ?>
+                                </div>
+                                <div class="schedule-days-error" id="scheduleDaysError" aria-live="polite"></div>
+                            </div>
+                        </div>
+                        <div class="schedule-time-panel">
+                            <div class="schedule-time-heading">
+                                <div>
+                                    <h4>Class time</h4>
+                                    <p>Choose when this class begins and ends.</p>
+                                </div>
+                                <span class="schedule-time-window">6:00 AM–5:00 PM</span>
+                            </div>
+                            <div class="schedule-time-fields">
+                                <div class="schedule-time-field">
+                                    <label for="scheduleStartTrigger">Starts</label>
+                                    <input type="hidden" name="start_time" id="scheduleStart">
+                                    <button type="button" class="schedule-time-trigger" id="scheduleStartTrigger" data-time-trigger="scheduleStart" aria-haspopup="dialog" aria-controls="scheduleTimeDialog">
+                                        <span class="schedule-time-value is-empty" id="scheduleStartDisplay">Choose time</span>
+                                        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path>
+                                        </svg>
+                                    </button>
+                                    <small>Class begins</small>
+                                </div>
+                                <div class="schedule-time-field">
+                                    <label for="scheduleEndTrigger">Ends</label>
+                                    <input type="hidden" name="end_time" id="scheduleEnd">
+                                    <button type="button" class="schedule-time-trigger" id="scheduleEndTrigger" data-time-trigger="scheduleEnd" aria-haspopup="dialog" aria-controls="scheduleTimeDialog">
+                                        <span class="schedule-time-value is-empty" id="scheduleEndDisplay">Choose time</span>
+                                        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path>
+                                        </svg>
+                                    </button>
+                                    <small>Class finishes</small>
+                                </div>
+                            </div>
                         </div>
                         <div class="form-group"><label>Room Number</label><input type="text" name="room_number" id="scheduleRoom" placeholder="e.g., Room 301" required></div>
                         <button type="submit" name="add_schedule" id="scheduleSubmit" class="btn-primary">Save Schedule</button>
@@ -804,6 +1359,7 @@ $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
                                                 data-section-id="<?= (int) $row['section_id'] ?>"
                                                 data-subject-id="<?= (int) $row['subject_id'] ?>"
                                                 data-day="<?= htmlspecialchars($row['day_of_week'], ENT_QUOTES, 'UTF-8') ?>"
+                                                data-selected-days="<?= htmlspecialchars(implode(',', $selected_days_by_schedule_id[(int) $row['id']] ?? []), ENT_QUOTES, 'UTF-8') ?>"
                                                 data-start="<?= htmlspecialchars(date('H:i', strtotime($row['start_time'])), ENT_QUOTES, 'UTF-8') ?>"
                                                 data-end="<?= htmlspecialchars(date('H:i', strtotime($row['end_time'])), ENT_QUOTES, 'UTF-8') ?>"
                                                 data-room="<?= htmlspecialchars($row['room_number'], ENT_QUOTES, 'UTF-8') ?>"
@@ -829,6 +1385,37 @@ $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
         </main>
     </div>
 
+    <div class="schedule-time-dialog-backdrop" id="scheduleTimeDialogBackdrop" hidden>
+        <section class="schedule-time-dialog" id="scheduleTimeDialog" role="dialog" aria-modal="true" aria-labelledby="scheduleTimeDialogTitle" tabindex="-1">
+            <h2 id="scheduleTimeDialogTitle">ENTER TIME</h2>
+            <div class="schedule-time-entry">
+                <div class="schedule-time-part">
+                    <input type="text" id="scheduleTimeHour" inputmode="numeric" pattern="[0-9]*" maxlength="2" placeholder="--" aria-label="Hour" autocomplete="off">
+                    <label for="scheduleTimeHour">Hour</label>
+                </div>
+                <span class="schedule-time-dialog-separator" aria-hidden="true">:</span>
+                <div class="schedule-time-part">
+                    <input type="text" id="scheduleTimeMinute" inputmode="numeric" pattern="[0-9]*" maxlength="2" placeholder="00" aria-label="Minute" autocomplete="off">
+                    <label for="scheduleTimeMinute">Minute</label>
+                </div>
+                <div class="schedule-time-period" role="group" aria-label="AM or PM">
+                    <button type="button" data-time-period="AM" aria-pressed="true">AM</button>
+                    <button type="button" data-time-period="PM" aria-pressed="false">PM</button>
+                </div>
+            </div>
+            <p class="schedule-time-error" id="scheduleTimeError" role="alert"></p>
+            <div class="schedule-time-dialog-footer">
+                <svg class="schedule-time-dialog-clock" aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path>
+                </svg>
+                <div class="schedule-time-dialog-actions">
+                    <button type="button" id="scheduleTimeCancel">CANCEL</button>
+                    <button type="button" id="scheduleTimeConfirm">OK</button>
+                </div>
+            </div>
+        </section>
+    </div>
+
     <script src="../../assets/js/admin-form-confirmation.js"></script>
     <script>
         function toggleSidebar() { document.getElementById('sidebar').classList.toggle('active'); }
@@ -839,6 +1426,175 @@ $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
         const cancelScheduleEdit = document.getElementById('cancelScheduleEdit');
         const sectionSelect = document.getElementById('sectionSelect');
         const subjectSelect = document.getElementById('subjectSelect');
+        const repeatSelectedDays = document.getElementById('repeatSelectedDays');
+        const scheduleSingleDayField = document.getElementById('scheduleSingleDayField');
+        const scheduleDaySelect = document.getElementById('scheduleDay');
+        const scheduleSelectedDaysPanel = document.getElementById('scheduleSelectedDaysPanel');
+        const scheduleDaysError = document.getElementById('scheduleDaysError');
+        const scheduleDayCheckboxes = Array.from(document.querySelectorAll('[name="schedule_days[]"]'));
+        const scheduleTimeDialogBackdrop = document.getElementById('scheduleTimeDialogBackdrop');
+        const scheduleTimeHour = document.getElementById('scheduleTimeHour');
+        const scheduleTimeMinute = document.getElementById('scheduleTimeMinute');
+        const scheduleTimeError = document.getElementById('scheduleTimeError');
+        let activeScheduleTimePrefix = '';
+        let selectedScheduleTimePeriod = 'AM';
+
+        function updateScheduleConfirmationMessage() {
+            const isEditing = document.getElementById('scheduleId').value !== '';
+            if (repeatSelectedDays.checked) {
+                scheduleForm.dataset.confirmMessage = `${isEditing ? 'Save' : 'Add'} this schedule on the selected days?`;
+            } else {
+                scheduleForm.dataset.confirmMessage = isEditing
+                    ? 'Save changes to this schedule?'
+                    : 'Add this schedule?';
+            }
+        }
+
+        function updateScheduleDaySelectionMode() {
+            const useSelectedDays = repeatSelectedDays.checked;
+            scheduleSingleDayField.hidden = useSelectedDays;
+            scheduleDaySelect.disabled = useSelectedDays;
+            scheduleSelectedDaysPanel.hidden = !useSelectedDays;
+            if (!useSelectedDays) {
+                scheduleDaysError.textContent = '';
+            }
+        }
+
+        repeatSelectedDays.addEventListener('change', () => {
+            updateScheduleDaySelectionMode();
+            updateScheduleConfirmationMessage();
+        });
+        scheduleDayCheckboxes.forEach(checkbox => {
+            checkbox.addEventListener('change', () => {
+                scheduleDaysError.textContent = '';
+            });
+        });
+
+        function setScheduleTimePicker(prefix, time) {
+            const [hour24Text, minute] = time.split(':');
+            const hour24 = Number(hour24Text);
+            const hour12 = hour24 % 12 || 12;
+            document.getElementById(prefix).value = time;
+            const display = document.getElementById(`${prefix}Display`);
+            display.textContent = `${String(hour12).padStart(2, '0')}:${minute} ${hour24 < 12 ? 'AM' : 'PM'}`;
+            display.classList.remove('is-empty');
+        }
+
+        function resetScheduleTimePicker(prefix) {
+            document.getElementById(prefix).value = '';
+            const display = document.getElementById(`${prefix}Display`);
+            display.textContent = 'Choose time';
+            display.classList.add('is-empty');
+        }
+
+        function setScheduleTimePeriod(period) {
+            selectedScheduleTimePeriod = period;
+            document.querySelectorAll('[data-time-period]').forEach(button => {
+                button.setAttribute('aria-pressed', String(button.dataset.timePeriod === period));
+            });
+        }
+
+        function openScheduleTimeDialog(prefix) {
+            activeScheduleTimePrefix = prefix;
+            const currentTime = document.getElementById(prefix).value;
+            if (currentTime) {
+                const [hour24Text, minute] = currentTime.split(':');
+                const hour24 = Number(hour24Text);
+                scheduleTimeHour.value = String(hour24 % 12 || 12).padStart(2, '0');
+                scheduleTimeMinute.value = minute;
+                setScheduleTimePeriod(hour24 < 12 ? 'AM' : 'PM');
+            } else {
+                scheduleTimeHour.value = '';
+                scheduleTimeMinute.value = '00';
+                setScheduleTimePeriod('AM');
+            }
+            scheduleTimeError.textContent = '';
+            scheduleTimeDialogBackdrop.hidden = false;
+            document.body.classList.add('schedule-time-dialog-open');
+            scheduleTimeHour.focus();
+        }
+
+        function closeScheduleTimeDialog() {
+            const previousPrefix = activeScheduleTimePrefix;
+            scheduleTimeDialogBackdrop.hidden = true;
+            document.body.classList.remove('schedule-time-dialog-open');
+            activeScheduleTimePrefix = '';
+            if (previousPrefix) {
+                document.getElementById(`${previousPrefix}Trigger`).focus();
+            }
+        }
+
+        function confirmScheduleTimeDialog() {
+            const hourText = scheduleTimeHour.value.trim();
+            const minuteText = scheduleTimeMinute.value.trim();
+            if (!/^\d{1,2}$/.test(hourText) || !/^\d{1,2}$/.test(minuteText)) {
+                scheduleTimeError.textContent = 'Enter a valid hour and minute.';
+                return;
+            }
+
+            const hour = Number(hourText);
+            const minute = Number(minuteText);
+            if (hour < 1 || hour > 12 || minute < 0 || minute > 59) {
+                scheduleTimeError.textContent = 'Enter an hour from 1 to 12 and a minute from 00 to 59.';
+                return;
+            }
+
+            const hour24 = (hour % 12) + (selectedScheduleTimePeriod === 'PM' ? 12 : 0);
+            const minutesFromMidnight = hour24 * 60 + minute;
+            if (minutesFromMidnight < 360 || minutesFromMidnight > 1020) {
+                scheduleTimeError.textContent = 'Choose a time between 6:00 AM and 5:00 PM.';
+                return;
+            }
+
+            const time = `${String(hour24).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+            setScheduleTimePicker(activeScheduleTimePrefix, time);
+            closeScheduleTimeDialog();
+        }
+
+        document.querySelectorAll('[data-time-trigger]').forEach(button => {
+            button.addEventListener('click', () => openScheduleTimeDialog(button.dataset.timeTrigger));
+        });
+        document.querySelectorAll('[data-time-period]').forEach(button => {
+            button.addEventListener('click', () => setScheduleTimePeriod(button.dataset.timePeriod));
+        });
+        document.getElementById('scheduleTimeCancel').addEventListener('click', closeScheduleTimeDialog);
+        document.getElementById('scheduleTimeConfirm').addEventListener('click', confirmScheduleTimeDialog);
+        scheduleTimeDialogBackdrop.addEventListener('click', event => {
+            if (event.target === scheduleTimeDialogBackdrop) {
+                closeScheduleTimeDialog();
+            }
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !scheduleTimeDialogBackdrop.hidden) {
+                closeScheduleTimeDialog();
+            }
+        });
+        [scheduleTimeHour, scheduleTimeMinute].forEach(input => {
+            input.addEventListener('input', () => {
+                input.value = input.value.replace(/\D/g, '').slice(0, 2);
+                scheduleTimeError.textContent = '';
+            });
+        });
+        window.addEventListener('submit', event => {
+            if (event.target !== scheduleForm) {
+                return;
+            }
+            if (repeatSelectedDays.checked && !scheduleDayCheckboxes.some(checkbox => checkbox.checked)) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                scheduleDaysError.textContent = 'Select at least one day.';
+                scheduleDayCheckboxes[0].focus();
+                return;
+            }
+            const missingPrefix = ['scheduleStart', 'scheduleEnd'].find(prefix => !document.getElementById(prefix).value);
+            if (!missingPrefix) {
+                return;
+            }
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            openScheduleTimeDialog(missingPrefix);
+            scheduleTimeError.textContent = `Choose a ${missingPrefix === 'scheduleStart' ? 'start' : 'end'} time to continue.`;
+        }, true);
 
         async function fetchSubjects(sectionId, selectedSubjectId = '') {
             if (!sectionId) {
@@ -886,8 +1642,16 @@ $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
                 document.getElementById('scheduleId').value = button.dataset.scheduleId;
                 sectionSelect.value = button.dataset.sectionId;
                 document.getElementById('scheduleDay').value = button.dataset.day;
-                document.getElementById('scheduleStart').value = button.dataset.start;
-                document.getElementById('scheduleEnd').value = button.dataset.end;
+                const selectedDays = button.dataset.selectedDays
+                    ? button.dataset.selectedDays.split(',')
+                    : [];
+                repeatSelectedDays.checked = selectedDays.length > 1;
+                scheduleDayCheckboxes.forEach(checkbox => {
+                    checkbox.checked = selectedDays.includes(checkbox.value);
+                });
+                updateScheduleDaySelectionMode();
+                setScheduleTimePicker('scheduleStart', button.dataset.start);
+                setScheduleTimePicker('scheduleEnd', button.dataset.end);
                 document.getElementById('scheduleRoom').value = button.dataset.room;
 
                 if (!await fetchSubjects(button.dataset.sectionId, button.dataset.subjectId)) {
@@ -900,7 +1664,7 @@ $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
                 scheduleSubmit.textContent = 'Save Schedule Changes';
                 scheduleForm.dataset.confirmTitle = 'Confirm Schedule Changes';
                 scheduleForm.dataset.confirmLabel = 'Save Changes';
-                scheduleForm.dataset.confirmMessage = 'Save changes to this schedule?';
+                updateScheduleConfirmationMessage();
                 cancelScheduleEdit.style.display = 'block';
                 scheduleForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
             });
@@ -908,12 +1672,14 @@ $schedules = $sched_stmt->fetchAll(PDO::FETCH_ASSOC);
 
         function resetScheduleForm() {
             scheduleForm.reset();
+            updateScheduleDaySelectionMode();
+            ['scheduleStart', 'scheduleEnd'].forEach(resetScheduleTimePicker);
             document.getElementById('scheduleId').value = '';
             scheduleTitle.textContent = 'Add New Entry';
             scheduleSubmit.textContent = 'Save Schedule';
             scheduleForm.dataset.confirmTitle = 'Confirm Schedule';
             scheduleForm.dataset.confirmLabel = 'Add Schedule';
-            scheduleForm.dataset.confirmMessage = 'Add this schedule?';
+            updateScheduleConfirmationMessage();
             cancelScheduleEdit.style.display = 'none';
             fetchSubjects('');
         }

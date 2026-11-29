@@ -8,6 +8,67 @@ if (!isset($_SESSION['user_id']) || ($_SESSION['role'] ?? '') !== 'alumni') {
     exit();
 }
 
+$conn->exec("
+    CREATE TABLE IF NOT EXISTS alumni_record_requests (
+        id INT(11) NOT NULL AUTO_INCREMENT,
+        alumni_id INT(11) NOT NULL,
+        record_type ENUM('SF9','SF10','Certificate') NOT NULL DEFAULT 'SF9',
+        purpose VARCHAR(255) DEFAULT NULL,
+        status ENUM('pending','approved','denied','completed') NOT NULL DEFAULT 'pending',
+        admin_notes VARCHAR(255) DEFAULT NULL,
+        requested_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+        processed_at TIMESTAMP NULL DEFAULT NULL,
+        PRIMARY KEY (id),
+        KEY alumni_id_status (alumni_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
+");
+
+if (empty($_SESSION['alumni_request_csrf'])) {
+    $_SESSION['alumni_request_csrf'] = bin2hex(random_bytes(32));
+}
+$request_message = '';
+$request_error = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'request_record') {
+    if (!hash_equals($_SESSION['alumni_request_csrf'], (string) ($_POST['csrf_token'] ?? ''))) {
+        $request_error = 'Invalid request. Please refresh the page and try again.';
+    } else {
+        $record_type = (string) ($_POST['record_type'] ?? 'SF9');
+        if (!in_array($record_type, ['SF9', 'SF10', 'Certificate'], true)) {
+            $record_type = 'SF9';
+        }
+        $purpose = trim((string) ($_POST['purpose'] ?? ''));
+        if (strlen($purpose) > 255) {
+            $purpose = substr($purpose, 0, 255);
+        }
+
+        $pendingStmt = $conn->prepare("
+            SELECT id FROM alumni_record_requests
+            WHERE alumni_id = :alumni_id AND record_type = :record_type AND status = 'pending'
+            LIMIT 1
+        ");
+        $pendingStmt->execute([
+            ':alumni_id' => (int) $_SESSION['user_id'],
+            ':record_type' => $record_type,
+        ]);
+
+        if ($pendingStmt->fetchColumn()) {
+            $request_error = 'You already have a pending request for this record.';
+        } else {
+            $insertStmt = $conn->prepare("
+                INSERT INTO alumni_record_requests (alumni_id, record_type, purpose, status)
+                VALUES (:alumni_id, :record_type, :purpose, 'pending')
+            ");
+            $insertStmt->execute([
+                ':alumni_id' => (int) $_SESSION['user_id'],
+                ':record_type' => $record_type,
+                ':purpose' => $purpose !== '' ? $purpose : null,
+            ]);
+            $request_message = 'Your request was submitted to the administrator.';
+        }
+    }
+}
+
 $stmt = $conn->prepare("
     SELECT u.full_name, u.username, COALESCE(NULLIF(u.lrn, ''), a.lrn) AS lrn,
            a.batch_year, st.strand_name, s.grade_level, s.section_name
@@ -60,6 +121,15 @@ $academic_records = [];
 foreach ($gradesStmt->fetchAll(PDO::FETCH_ASSOC) as $record) {
     $academic_records[$record['grade_level']][$record['academic_year']][$record['subject_term']][] = $record;
 }
+
+$requestsStmt = $conn->prepare("
+    SELECT id, record_type, purpose, status, admin_notes, requested_at, processed_at
+    FROM alumni_record_requests
+    WHERE alumni_id = :alumni_id
+    ORDER BY requested_at DESC, id DESC
+");
+$requestsStmt->execute([':alumni_id' => (int) $_SESSION['user_id']]);
+$record_requests = $requestsStmt->fetchAll(PDO::FETCH_ASSOC);
 
 $escape = static function ($value): string {
     return htmlspecialchars((string) ($value ?? 'N/A'), ENT_QUOTES, 'UTF-8');
@@ -293,6 +363,98 @@ $escape = static function ($value): string {
             background: #1d4ed8;
         }
 
+        .request-panel {
+            margin: 24px 0;
+            padding: 20px;
+            border: 1px solid #bfdbfe;
+            border-radius: 12px;
+            background: #eff6ff;
+        }
+
+        .request-panel h2 {
+            margin: 0 0 14px;
+            color: #1e3a8a;
+        }
+
+        .request-form {
+            display: grid;
+            grid-template-columns: minmax(150px, 220px) 1fr auto;
+            gap: 12px;
+            align-items: end;
+        }
+
+        .request-form label {
+            display: block;
+            margin-bottom: 6px;
+            color: #334155;
+            font-size: 0.8rem;
+            font-weight: 700;
+        }
+
+        .request-form select,
+        .request-form input {
+            width: 100%;
+            box-sizing: border-box;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            padding: 11px;
+            background: white;
+        }
+
+        .btn-request {
+            border: 0;
+            border-radius: 8px;
+            padding: 12px 16px;
+            background: #2563eb;
+            color: white;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .request-alert {
+            padding: 12px;
+            border-radius: 8px;
+            margin-bottom: 14px;
+        }
+
+        .request-success {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .request-error {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        .request-list {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 14px;
+            background: white;
+        }
+
+        .request-list th,
+        .request-list td {
+            border: 1px solid #e2e8f0;
+            padding: 10px;
+            text-align: left;
+        }
+
+        .request-status {
+            display: inline-block;
+            border-radius: 999px;
+            padding: 4px 9px;
+            font-size: 0.75rem;
+            font-weight: 800;
+            text-transform: uppercase;
+        }
+
+        .status-pending { background: #fef3c7; color: #92400e; }
+        .status-approved { background: #dbeafe; color: #1e40af; }
+        .status-denied { background: #fee2e2; color: #991b1b; }
+        .status-completed { background: #dcfce7; color: #166534; }
+
         @media (max-width: 640px) {
             .alumni-container {
                 margin: 24px auto;
@@ -316,6 +478,10 @@ $escape = static function ($value): string {
 
             .grade-table {
                 min-width: 650px;
+            }
+
+            .request-form {
+                grid-template-columns: 1fr;
             }
         }
 
@@ -414,6 +580,60 @@ $escape = static function ($value): string {
                     The academic history below is provided for your personal reference. Viewing or printing it does not make it an official transcript or school-certified record. Contact the School Registrar for official records.
                 </p>
 
+                <section class="request-panel">
+                    <h2>Request an Official Record</h2>
+                    <?php if ($request_message): ?>
+                        <div class="request-alert request-success"><?php echo $escape($request_message); ?></div>
+                    <?php endif; ?>
+                    <?php if ($request_error): ?>
+                        <div class="request-alert request-error"><?php echo $escape($request_error); ?></div>
+                    <?php endif; ?>
+                    <form method="post" class="request-form">
+                        <input type="hidden" name="action" value="request_record">
+                        <input type="hidden" name="csrf_token" value="<?php echo $escape($_SESSION['alumni_request_csrf']); ?>">
+                        <div>
+                            <label for="record_type">Record Type</label>
+                            <select id="record_type" name="record_type" required>
+                                <option value="SF9">SF9 - Report Card</option>
+                                <option value="SF10">SF10 - Permanent Record</option>
+                                <option value="Certificate">Certificate / Other Record</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="purpose">Purpose</label>
+                            <input id="purpose" name="purpose" maxlength="255" placeholder="Example: Employment or school enrollment">
+                        </div>
+                        <button type="submit" class="btn-request">Submit Request</button>
+                    </form>
+
+                    <?php if (!empty($record_requests)): ?>
+                        <div class="table-wrap">
+                            <table class="request-list">
+                                <thead>
+                                    <tr>
+                                        <th>Record</th>
+                                        <th>Purpose</th>
+                                        <th>Status</th>
+                                        <th>Admin Response</th>
+                                        <th>Requested</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ($record_requests as $request): ?>
+                                        <tr>
+                                            <td><?php echo $escape($request['record_type']); ?></td>
+                                            <td><?php echo $escape($request['purpose'] ?: 'Not specified'); ?></td>
+                                            <td><span class="request-status status-<?php echo $escape($request['status']); ?>"><?php echo $escape($request['status']); ?></span></td>
+                                            <td><?php echo $escape($request['admin_notes'] ?: 'Waiting for administrator review'); ?></td>
+                                            <td><?php echo $escape($request['requested_at']); ?></td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    <?php endif; ?>
+                </section>
+
                 <div class="record-heading">
                     <h2>Past Academic Records</h2>
                 </div>
@@ -478,7 +698,6 @@ $escape = static function ($value): string {
                 <?php endif; ?>
 
                 <div class="portal-actions">
-                    <button type="button" class="btn-print" onclick="window.print()">Print Personal Copy</button>
                     <a href="../../manifest/logout.php" class="btn-logout">Secure Logout</a>
                 </div>
             </div>

@@ -60,7 +60,10 @@ $active_sem = in_array($requested_semester, $allowed_semesters, true) ? $request
 
 // 2. Handle Form Submission (Save or Update Assignment)
 if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['save_assignment'])) {
-    $assignment_id = filter_var($_POST['assignment_id'] ?? 0, FILTER_VALIDATE_INT);
+    $assignment_id_input = $_POST['assignment_id'] ?? '';
+    $assignment_id = $assignment_id_input === ''
+        ? 0
+        : filter_var($assignment_id_input, FILTER_VALIDATE_INT);
     $faculty_id    = $_POST['faculty_id'] ?? null;
     $section_id    = $_POST['section_id'] ?? null;
     $subject_id    = $_POST['subject_id'] ?? null;

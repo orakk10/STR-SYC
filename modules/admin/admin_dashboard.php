@@ -14,13 +14,16 @@ $reset_count = (int) $conn->query("SELECT COUNT(*) FROM users WHERE reset_reques
 // ------------------------------------------------
 
 // 2. Pagination Logic
-$limit = 10; 
+$limit = 5; 
 $page = isset($_GET['page']) ? (int)$_GET['page'] : 1;
 if ($page < 1) $page = 1;
 $start = ($page - 1) * $limit;
 
 $total_results = (int) $conn->query("SELECT COUNT(*) FROM users WHERE role <> 'super_admin'")->fetchColumn();
 $total_pages = ceil($total_results / $limit);
+$visible_pages = 5;
+$first_page = max(1, min($page - 2, $total_pages - $visible_pages + 1));
+$last_page = min($total_pages, $first_page + $visible_pages - 1);
 
 // 3. Fetch Data for Stat Cards
 $total_students = (int) $conn->query("SELECT COUNT(*) FROM users WHERE role = 'student'")->fetchColumn();
@@ -54,7 +57,7 @@ $users_list = $conn->query("SELECT id, username, full_name, role FROM users WHER
             position: relative;
         }
 
-        main.content { 
+       main.content { 
             flex-grow: 1;
             margin-left: 260px;
             padding: 30px;
@@ -65,14 +68,14 @@ $users_list = $conn->query("SELECT id, username, full_name, role FROM users WHER
             display: flex; 
             flex-direction: column; 
             transition: margin-left 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-            overflow: hidden;
+            overflow-y: auto;
+            overflow-x: hidden;
         }
 
         .table-container { 
-            flex: 1; 
-            min-height: 0; 
-            overflow-y: auto; 
-            overflow-x: auto; 
+            flex: 0 0 auto;
+            min-height: auto;
+            overflow: visible;
             width: 100%;
             box-sizing: border-box;
         }
@@ -484,7 +487,7 @@ $users_list = $conn->query("SELECT id, username, full_name, role FROM users WHER
                         <?php if($page > 1): ?>
                             <a href="?page=<?php echo $page - 1; ?>" class="btn-page">Prev</a>
                         <?php endif; ?>
-                        <?php for($i = 1; $i <= $total_pages; $i++): ?>
+                        <?php for($i = $first_page; $i <= $last_page; $i++): ?>
                             <a href="?page=<?php echo $i; ?>" class="btn-page <?php echo ($page == $i) ? 'active' : ''; ?>"><?php echo $i; ?></a>
                         <?php endfor; ?>
                         <?php if($page < $total_pages): ?>
