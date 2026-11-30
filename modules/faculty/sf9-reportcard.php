@@ -16,6 +16,30 @@ $is_adviser_or_admin = in_array($user_role, ['adviser', 'admin'], true);
 require_once __DIR__ . '/../../config/database.php';
 $conn = getDBConnection();
 
+$record_request_id = (int) ($_GET['record_request_id'] ?? 0);
+$is_alumni_record_request = $record_request_id > 0;
+$record_request = null;
+if ($is_alumni_record_request) {
+    if (!$is_admin) {
+        http_response_code(403);
+        exit('Administrator access is required to print this record.');
+    }
+
+    $recordRequestStmt = $conn->prepare("
+        SELECT rr.id, rr.alumni_id, rr.record_type
+        FROM alumni_record_requests rr
+        INNER JOIN users u ON u.id = rr.alumni_id AND u.role = 'alumni'
+        WHERE rr.id = :request_id AND rr.status = 'approved'
+        LIMIT 1
+    ");
+    $recordRequestStmt->execute([':request_id' => $record_request_id]);
+    $record_request = $recordRequestStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$record_request) {
+        http_response_code(404);
+        exit('This request is not available for printing.');
+    }
+}
+
 /* ==========================================
    0. FETCH PENDING AVATARS COUNT
    ========================================== */
@@ -78,7 +102,9 @@ $requested_student_id = isset($_GET['student_id'])
     ? intval($_GET['student_id'])
     : 0;
 
-if ($requested_student_id > 0 && in_array($requested_student_id, $roster_ids, true)) {
+if ($is_alumni_record_request) {
+    $student_id = (int) $record_request['alumni_id'];
+} elseif ($requested_student_id > 0 && in_array($requested_student_id, $roster_ids, true)) {
     $student_id = $requested_student_id;
 } elseif ($is_admin) {
     $student_id = 0;
@@ -121,9 +147,21 @@ $sy_sql = "
     ORDER BY academic_year DESC
 ";
 
-$sy_stmt = $conn->query($sy_sql);
+$sy_stmt = $is_alumni_record_request ? null : $conn->query($sy_sql);
 
-if ($sy_stmt) {
+if ($is_alumni_record_request) {
+    $years_stmt = $conn->prepare("
+        SELECT DISTINCT sa.academic_year
+        FROM ecr_term_summaries ets
+        INNER JOIN subject_assignments sa ON sa.id = ets.assignment_id
+        WHERE ets.student_id = :student_id
+            AND sa.academic_year IS NOT NULL
+            AND sa.academic_year != ''
+        ORDER BY sa.academic_year DESC
+    ");
+    $years_stmt->execute([':student_id' => $student_id]);
+    $available_years = $years_stmt->fetchAll(PDO::FETCH_COLUMN);
+} elseif ($sy_stmt) {
     $available_years = $sy_stmt->fetchAll(PDO::FETCH_COLUMN);
 }
 
@@ -280,7 +318,25 @@ if ($student_id > 0) {
        5. FETCH SUBJECT GRADES
        ========================================== */
 
-    $grades_query = "
+    $grades_query = $is_alumni_record_request ? "
+        SELECT
+            sub.id AS subject_id,
+            sub.subject_name AS name,
+            sub.type AS subject_type,
+            COALESCE(sub.units, 3) AS units,
+            MAX(ets.term1_transmuted) AS t1,
+            MAX(ets.term2_transmuted) AS t2,
+            MAX(ets.term3_transmuted) AS t3,
+            MAX(ets.final_grade) AS final_grade,
+            MAX(ets.remarks) AS remarks
+        FROM ecr_term_summaries ets
+        INNER JOIN subject_assignments sa ON sa.id = ets.assignment_id
+        INNER JOIN subjects sub ON sa.subject_id = sub.id
+        WHERE ets.student_id = :student_id
+            AND sa.academic_year = :sy
+        GROUP BY sub.id, sub.subject_name, sub.type, sub.units
+        ORDER BY sub.type ASC, sub.subject_name ASC
+    " : "
         SELECT
             sub.id AS subject_id,
             sub.subject_name AS name,
@@ -2424,9 +2480,7 @@ table.attendance-table td.text-left {
     <?php if (isset($_GET['print']) && $_GET['print'] === '1' && $db_student): ?>
 
         window.addEventListener('load', function() {
-
             window.print();
-
         });
 
     <?php endif; ?>

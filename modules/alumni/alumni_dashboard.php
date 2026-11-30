@@ -23,6 +23,13 @@ $conn->exec("
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
 ");
 
+$conn->exec("
+    DELETE FROM alumni_record_requests
+    WHERE status = 'completed'
+      AND processed_at IS NOT NULL
+      AND processed_at <= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 10 DAY)
+");
+
 if (empty($_SESSION['alumni_request_csrf'])) {
     $_SESSION['alumni_request_csrf'] = bin2hex(random_bytes(32));
 }

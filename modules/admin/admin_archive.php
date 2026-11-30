@@ -24,34 +24,85 @@ $conn->exec("
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
 ");
 
+$conn->exec("
+    DELETE FROM alumni_record_requests
+    WHERE status = 'completed'
+      AND processed_at IS NOT NULL
+      AND processed_at <= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 10 DAY)
+");
+
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+
+$csrf_token = $_SESSION['csrf_token'];
 $record_request_message = '';
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'process_record_request') {
-    $request_id = (int) ($_POST['request_id'] ?? 0);
-    $status = (string) ($_POST['status'] ?? '');
-    $admin_notes = trim((string) ($_POST['admin_notes'] ?? ''));
-    if (strlen($admin_notes) > 255) {
-        $admin_notes = substr($admin_notes, 0, 255);
-    }
-    if ($request_id > 0 && in_array($status, ['approved', 'denied', 'completed'], true)) {
-        $processStmt = $conn->prepare("
+$record_request_error = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'complete_record_request') {
+    if (!hash_equals($csrf_token, (string) ($_POST['csrf_token'] ?? ''))) {
+        $record_request_error = 'Invalid request. Please refresh the page and try again.';
+    } else {
+        $request_id = (int) ($_POST['request_id'] ?? 0);
+        $completeStmt = $conn->prepare("
             UPDATE alumni_record_requests
-            SET status = :status, admin_notes = :admin_notes, processed_at = CURRENT_TIMESTAMP
-            WHERE id = :request_id
+            SET status = 'completed', processed_at = CURRENT_TIMESTAMP
+            WHERE id = :request_id AND status = 'approved'
         ");
-        $processStmt->execute([
-            ':status' => $status,
-            ':admin_notes' => $admin_notes !== '' ? $admin_notes : null,
-            ':request_id' => $request_id,
-        ]);
-        $record_request_message = 'The alumni record request has been updated.';
+        $completeStmt->execute([':request_id' => $request_id]);
+        if ($completeStmt->rowCount() === 1) {
+            $record_request_message = 'The alumni record request has been marked complete.';
+        } else {
+            $record_request_error = 'Only an approved request can be marked complete.';
+        }
     }
 }
 
-// Fetch archived students with Strand details
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'process_record_request') {
+    if (!hash_equals($csrf_token, (string) ($_POST['csrf_token'] ?? ''))) {
+        $record_request_error = 'Invalid request. Please refresh the page and try again.';
+    } else {
+        $request_id = (int) ($_POST['request_id'] ?? 0);
+        $status = (string) ($_POST['status'] ?? '');
+        $admin_notes = trim((string) ($_POST['admin_notes'] ?? ''));
+        if (strlen($admin_notes) > 255) {
+            $admin_notes = substr($admin_notes, 0, 255);
+        }
+        if ($request_id > 0 && in_array($status, ['approved', 'denied'], true)) {
+            $processStmt = $conn->prepare("
+                UPDATE alumni_record_requests
+                SET status = :status, admin_notes = :admin_notes, processed_at = CURRENT_TIMESTAMP
+                WHERE id = :request_id AND status = 'pending'
+            ");
+            $processStmt->execute([
+                ':status' => $status,
+                ':admin_notes' => $admin_notes !== '' ? $admin_notes : null,
+                ':request_id' => $request_id,
+            ]);
+            if ($processStmt->rowCount() === 1) {
+                $record_request_message = 'The alumni record request has been updated.';
+            } else {
+                $record_request_error = 'This request is no longer pending and was not changed.';
+            }
+        } else {
+            $record_request_error = 'Choose approve or deny for a pending request.';
+        }
+    }
+}
+
+// Fetch one page of archived students with Strand details
+$archive_limit = 30;
+$archive_total = (int) $conn->query("SELECT COUNT(*) FROM archived_students")->fetchColumn();
+$archive_total_pages = max(1, (int) ceil($archive_total / $archive_limit));
+$archive_page = max(1, (int) ($_GET['archive_page'] ?? 1));
+$archive_page = min($archive_page, $archive_total_pages);
+$archive_offset = ($archive_page - 1) * $archive_limit;
+
 $query = "SELECT a.*, s.strand_name 
            FROM archived_students a 
            LEFT JOIN strands s ON a.strand_id = s.id 
-           ORDER BY a.batch_year DESC, a.full_name ASC";
+           ORDER BY a.batch_year DESC, a.full_name ASC
+           LIMIT $archive_limit OFFSET $archive_offset";
 $archive_list = $conn->query($query)->fetchAll(PDO::FETCH_ASSOC);
 
 // Fetch unique years and strands for the filter dropdowns
@@ -79,6 +130,17 @@ $grade12_sections = $conn->query("
     ORDER BY s.academic_year DESC, s.section_name ASC
 ")->fetchAll(PDO::FETCH_ASSOC);
 
+$requests_limit = 5;
+$requests_total = (int) $conn->query("
+    SELECT COUNT(*)
+    FROM alumni_record_requests rr
+    INNER JOIN users u ON u.id = rr.alumni_id
+")->fetchColumn();
+$requests_total_pages = max(1, (int) ceil($requests_total / $requests_limit));
+$requests_page = max(1, (int) ($_GET['requests_page'] ?? 1));
+$requests_page = min($requests_page, $requests_total_pages);
+$requests_offset = ($requests_page - 1) * $requests_limit;
+
 $record_requests = $conn->query("
     SELECT rr.id, rr.alumni_id, rr.record_type, rr.purpose, rr.status,
            rr.admin_notes, rr.requested_at, rr.processed_at,
@@ -89,7 +151,13 @@ $record_requests = $conn->query("
         CASE rr.status WHEN 'pending' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END,
         rr.requested_at DESC,
         rr.id DESC
+    LIMIT $requests_limit OFFSET $requests_offset
 ")->fetchAll(PDO::FETCH_ASSOC);
+
+$archive_showing_from = $archive_total > 0 ? $archive_offset + 1 : 0;
+$archive_showing_to = min($archive_offset + $archive_limit, $archive_total);
+$requests_showing_from = $requests_total > 0 ? $requests_offset + 1 : 0;
+$requests_showing_to = min($requests_offset + $requests_limit, $requests_total);
 ?>
 
 <!DOCTYPE html>
@@ -320,6 +388,35 @@ $record_requests = $conn->query("
             background: #f8fafc;
         }
 
+        .table-pagination {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-top: 14px;
+            color: #64748b;
+            font-size: 0.9rem;
+        }
+
+        .table-pagination-controls {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .table-pagination a {
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            padding: 7px 11px;
+            color: #334155;
+            background: white;
+            text-decoration: none;
+        }
+
+        .table-pagination a:hover {
+            background: #f1f5f9;
+        }
+
         .request-action-form {
             display: grid;
             grid-template-columns: 120px 1fr auto;
@@ -339,6 +436,20 @@ $record_requests = $conn->query("
             border: 0;
             border-radius: 6px;
             background: #2563eb;
+            color: white;
+            padding: 8px 12px;
+            cursor: pointer;
+        }
+
+        .request-complete-form {
+            display: inline-block;
+            margin-left: 6px;
+        }
+
+        .request-complete-form button {
+            border: 0;
+            border-radius: 6px;
+            background: #16a34a;
             color: white;
             padding: 8px 12px;
             cursor: pointer;
@@ -513,6 +624,11 @@ $record_requests = $conn->query("
                     <?php echo htmlspecialchars($record_request_message, ENT_QUOTES, 'UTF-8'); ?>
                 </div>
             <?php endif; ?>
+            <?php if ($record_request_error): ?>
+                <div role="alert" style="background:#fee2e2;color:#991b1b;padding:15px;border-radius:8px;margin-bottom:20px;border:1px solid #fecaca;">
+                    <?php echo htmlspecialchars($record_request_error, ENT_QUOTES, 'UTF-8'); ?>
+                </div>
+            <?php endif; ?>
 
             <section class="record-request-panel" id="record-requests">
                 <h2>Alumni Record Requests</h2>
@@ -537,18 +653,31 @@ $record_requests = $conn->query("
                                     <td><?php echo htmlspecialchars($request['purpose'] ?: 'Not specified', ENT_QUOTES, 'UTF-8'); ?></td>
                                     <td><?php echo htmlspecialchars($request['requested_at'], ENT_QUOTES, 'UTF-8'); ?></td>
                                     <td>
-                                        <form method="post" class="request-action-form">
-                                            <input type="hidden" name="action" value="process_record_request">
-                                            <input type="hidden" name="request_id" value="<?php echo (int) $request['id']; ?>">
-                                            <select name="status" aria-label="Request status">
-                                                <option value="pending" <?php echo $request['status'] === 'pending' ? 'selected' : 'disabled'; ?>>Pending</option>
-                                                <option value="approved" <?php echo $request['status'] === 'approved' ? 'selected' : ''; ?>>Approved</option>
-                                                <option value="denied" <?php echo $request['status'] === 'denied' ? 'selected' : ''; ?>>Denied</option>
-                                                <option value="completed" <?php echo $request['status'] === 'completed' ? 'selected' : ''; ?>>Completed</option>
-                                            </select>
-                                            <input type="text" name="admin_notes" maxlength="255" value="<?php echo htmlspecialchars($request['admin_notes'] ?: '', ENT_QUOTES, 'UTF-8'); ?>" placeholder="Admin notes">
-                                            <button type="submit">Update</button>
-                                        </form>
+                                        <strong><?php echo htmlspecialchars(ucfirst($request['status']), ENT_QUOTES, 'UTF-8'); ?></strong>
+                                        <?php if ($request['status'] === 'pending'): ?>
+                                            <form method="post" class="request-action-form">
+                                                <input type="hidden" name="action" value="process_record_request">
+                                                <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
+                                                <input type="hidden" name="request_id" value="<?php echo (int) $request['id']; ?>">
+                                                <select name="status" aria-label="Request decision" required>
+                                                    <option value="approved">Approve</option>
+                                                    <option value="denied">Deny</option>
+                                                </select>
+                                                <input type="text" name="admin_notes" maxlength="255" value="<?php echo htmlspecialchars($request['admin_notes'] ?: '', ENT_QUOTES, 'UTF-8'); ?>" placeholder="Admin notes">
+                                                <button type="submit">Update</button>
+                                            </form>
+                                        <?php elseif ($request['status'] === 'approved'): ?>
+                                            <a class="btn-restore-action" href="../faculty/sf9-reportcard.php?record_request_id=<?php echo (int) $request['id']; ?>&amp;print=1" target="_blank">Print SF9 copy</a>
+                                            <form method="post" class="request-complete-form" data-confirm-title="Confirm Completion" data-confirm-label="Mark Complete" data-confirm-message="Confirm that the requested copy has been printed and mark this request complete?">
+                                                <input type="hidden" name="action" value="complete_record_request">
+                                                <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
+                                                <input type="hidden" name="request_id" value="<?php echo (int) $request['id']; ?>">
+                                                <button type="submit">Mark Complete</button>
+                                            </form>
+                                        <?php endif; ?>
+                                        <?php if (!empty($request['admin_notes'])): ?>
+                                            <div><?php echo htmlspecialchars($request['admin_notes'], ENT_QUOTES, 'UTF-8'); ?></div>
+                                        <?php endif; ?>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>
@@ -557,6 +686,18 @@ $record_requests = $conn->query("
                 <?php else: ?>
                     <p>No alumni record requests have been submitted.</p>
                 <?php endif; ?>
+                <nav class="table-pagination" aria-label="Alumni record request pages">
+                    <span>Showing <?php echo $requests_showing_from; ?>–<?php echo $requests_showing_to; ?> of <?php echo $requests_total; ?> requests</span>
+                    <div class="table-pagination-controls">
+                        <?php if ($requests_page > 1): ?>
+                            <a href="?requests_page=<?php echo $requests_page - 1; ?>&amp;archive_page=<?php echo $archive_page; ?>#record-requests">Previous</a>
+                        <?php endif; ?>
+                        <span>Page <?php echo $requests_page; ?> of <?php echo $requests_total_pages; ?></span>
+                        <?php if ($requests_page < $requests_total_pages): ?>
+                            <a href="?requests_page=<?php echo $requests_page + 1; ?>&amp;archive_page=<?php echo $archive_page; ?>#record-requests">Next</a>
+                        <?php endif; ?>
+                    </div>
+                </nav>
             </section>
 
             <div class="archive-banner">
@@ -624,7 +765,7 @@ $record_requests = $conn->query("
                 </div>
             </div>
 
-            <div class="table-container">
+            <div class="table-container" id="archived-alumni">
                 <table>
                     <thead>
                         <tr style="text-align: left;">
@@ -657,6 +798,18 @@ $record_requests = $conn->query("
                     </tbody>
                 </table>
             </div>
+            <nav class="table-pagination" aria-label="Archived alumni pages">
+                <span>Showing <?php echo $archive_showing_from; ?>–<?php echo $archive_showing_to; ?> of <?php echo $archive_total; ?> alumni</span>
+                <div class="table-pagination-controls">
+                    <?php if ($archive_page > 1): ?>
+                        <a href="?archive_page=<?php echo $archive_page - 1; ?>&amp;requests_page=<?php echo $requests_page; ?>#archived-alumni">Previous</a>
+                    <?php endif; ?>
+                    <span>Page <?php echo $archive_page; ?> of <?php echo $archive_total_pages; ?></span>
+                    <?php if ($archive_page < $archive_total_pages): ?>
+                        <a href="?archive_page=<?php echo $archive_page + 1; ?>&amp;requests_page=<?php echo $requests_page; ?>#archived-alumni">Next</a>
+                    <?php endif; ?>
+                </div>
+            </nav>
         </main>
     </div>
 
