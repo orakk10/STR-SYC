@@ -11,7 +11,10 @@ require_once __DIR__ . '/../../core/EcrSubjectTerm.php';
 require_once __DIR__ . '/../../core/ActivityLogger.php';
 
 // Check authorization
-if (!isset($_SESSION['user_id']) || !in_array($_SESSION['role'], ['faculty', 'adviser', 'admin'])) {
+$userRole = strtolower((string)($_SESSION['role'] ?? ''));
+$userId = (int)($_SESSION['user_id'] ?? 0);
+
+if ($userId <= 0 || !in_array($userRole, ['faculty', 'adviser', 'admin'], true)) {
     http_response_code(403);
     echo json_encode(['status' => 'error', 'message' => 'Unauthorized access.']);
     exit();
@@ -19,54 +22,39 @@ if (!isset($_SESSION['user_id']) || !in_array($_SESSION['role'], ['faculty', 'ad
 
 $data = json_decode(file_get_contents('php://input'), true);
 
-if (!$data || !isset($data['assignment_id'], $data['term'], $data['scores']) || !is_array($data['scores'])) {
+if (!is_array($data) || !isset($data['assignment_id'], $data['term'], $data['scores']) || !is_array($data['scores'])) {
     http_response_code(400);
     echo json_encode(['status' => 'error', 'message' => 'Invalid or missing payload structure.']);
     exit();
 }
 
 $assignmentId = (int)$data['assignment_id'];
+if ($assignmentId <= 0) {
+    http_response_code(400);
+    echo json_encode(['status' => 'error', 'message' => 'Invalid subject assignment.']);
+    exit();
+}
+
 $termMatch = [];
 if (!preg_match('/^Term ([1-3])$/', (string)$data['term'], $termMatch)) {
     http_response_code(400);
     echo json_encode(['status' => 'error', 'message' => 'Invalid term.']);
     exit();
 }
-$termNumber = (int)$termMatch[1];
-$termName = "Term {$termNumber}";
-$termColumn = "term{$termNumber}_transmuted";
+
+$activeTermNumber = (int)$termMatch[1];
+$termName = "Term {$activeTermNumber}";
 
 try {
     $db = getDBConnection();
     ensureEcrDraftTable($db);
     $db->beginTransaction();
 
-    // Check if grades are locked
-    $stmtLock = $db->prepare("
-        SELECT summaries.is_locked
-        FROM ecr_term_summaries summaries
-        JOIN subject_assignments assignments ON assignments.id = summaries.assignment_id
-        JOIN users students
-            ON students.id = summaries.student_id
-            AND students.section_id = assignments.section_id
-            AND students.role = 'student'
-        WHERE summaries.assignment_id = :assignment_id
-            AND summaries.is_locked = 1
-        LIMIT 1
-    ");
-    $stmtLock->execute(['assignment_id' => $assignmentId]);
-    $isLocked = $stmtLock->fetchColumn();
-
-    if ($isLocked == 1 && $_SESSION['role'] !== 'admin') {
-        $db->rollBack();
-        http_response_code(423);
-        echo json_encode(['status' => 'error', 'message' => 'Grades are locked and cannot be updated.']);
-        exit();
-    }
-
-    // Serialize summary writes for this assignment, including first-time inserts.
+    // Lock assignment row and verify not archived
     $stmtAssignmentLock = $db->prepare("
-        SELECT sa.id
+        SELECT sa.id, sa.section_id, sa.subject_id, sa.faculty_id,
+               sec.strand_id AS section_strand_id,
+               sub.strand_id AS subject_strand_id
         FROM subject_assignments sa
         JOIN sections sec ON sec.id = sa.section_id
         JOIN subjects sub ON sub.id = sa.subject_id
@@ -91,10 +79,44 @@ try {
         FOR UPDATE
     ");
     $stmtAssignmentLock->execute(['assignment_id' => $assignmentId]);
-    if (!$stmtAssignmentLock->fetchColumn()) {
+    $assignment = $stmtAssignmentLock->fetch(PDO::FETCH_ASSOC);
+
+    if (!$assignment) {
         $db->rollBack();
         http_response_code(404);
         echo json_encode(['status' => 'error', 'message' => 'Subject assignment was not found.']);
+        exit();
+    }
+
+    if ($userRole !== 'admin' && (int)$assignment['faculty_id'] !== $userId) {
+        $db->rollBack();
+        http_response_code(403);
+        echo json_encode(['status' => 'error', 'message' => 'You are not assigned to this class.']);
+        exit();
+    }
+
+    // Check if grades are locked
+    $stmtLock = $db->prepare("
+        SELECT summaries.is_locked
+        FROM ecr_term_summaries summaries
+        JOIN users students
+            ON students.id = summaries.student_id
+            AND students.section_id = :section_id
+            AND students.role = 'student'
+        WHERE summaries.assignment_id = :assignment_id
+            AND summaries.is_locked = 1
+        LIMIT 1
+    ");
+    $stmtLock->execute([
+        'assignment_id' => $assignmentId,
+        'section_id'    => (int)$assignment['section_id']
+    ]);
+    $isLocked = $stmtLock->fetchColumn();
+
+    if ((int)$isLocked === 1 && $userRole !== 'admin') {
+        $db->rollBack();
+        http_response_code(423);
+        echo json_encode(['status' => 'error', 'message' => 'Grades are locked and cannot be updated.']);
         exit();
     }
 
@@ -118,7 +140,36 @@ try {
         exit();
     }
 
-    // 1. Batch Upsert Raw Scores
+    // Fetch valid students in this section
+    $stmtStudents = $db->prepare("
+        SELECT id
+        FROM users
+        WHERE section_id = :section_id
+          AND role = 'student'
+    ");
+    $stmtStudents->execute(['section_id' => (int)$assignment['section_id']]);
+    $validStudentIds = array_flip(array_map('intval', $stmtStudents->fetchAll(PDO::FETCH_COLUMN)));
+
+    // Fetch valid components & HPS for this assignment and term
+    $stmtComponents = $db->prepare("
+        SELECT id, category, highest_possible_score
+        FROM ecr_components
+        WHERE assignment_id = :assignment_id
+          AND term = :term
+    ");
+    $stmtComponents->execute([
+        'assignment_id' => $assignmentId,
+        'term'          => $termName
+    ]);
+    $componentsById = [];
+    foreach ($stmtComponents->fetchAll(PDO::FETCH_ASSOC) as $comp) {
+        $componentsById[(int)$comp['id']] = [
+            'category' => strtoupper(trim((string)$comp['category'])),
+            'hps'      => (float)$comp['highest_possible_score']
+        ];
+    }
+
+    // 1. Validate & Batch Upsert Raw Scores
     $stmtScore = $db->prepare("
         INSERT INTO ecr_student_scores (component_id, student_id, score)
         VALUES (:component_id, :student_id, :score)
@@ -131,11 +182,15 @@ try {
             continue;
         }
 
+        $componentId = (int)$item['component_id'];
+        $studentId = (int)$item['student_id'];
+        $rawScore = $item['score'];
+
         if (
-            !is_numeric($item['score'])
-            || !is_finite((float)$item['score'])
-            || (float)$item['score'] < 0
-            || (float)$item['score'] > 100
+            !is_numeric($rawScore)
+            || !is_finite((float)$rawScore)
+            || (float)$rawScore < 0
+            || (float)$rawScore > 100
         ) {
             $db->rollBack();
             http_response_code(400);
@@ -143,16 +198,102 @@ try {
             exit();
         }
 
+        $scoreVal = round((float)$rawScore, 2);
+
+        if (!isset($validStudentIds[$studentId])) {
+            $db->rollBack();
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'One or more students do not belong to this section.']);
+            exit();
+        }
+
+        if (!isset($componentsById[$componentId])) {
+            $db->rollBack();
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'Invalid assessment component for this term.']);
+            exit();
+        }
+
+        $hps = $componentsById[$componentId]['hps'];
+        if ($hps > 0 && $scoreVal > $hps) {
+            $db->rollBack();
+            http_response_code(400);
+            echo json_encode([
+                'status' => 'error',
+                'message' => "Score ({$scoreVal}) cannot exceed Highest Possible Score ({$hps})."
+            ]);
+            exit();
+        }
+
         $stmtScore->execute([
-            'component_id' => (int)$item['component_id'],
-            'student_id'   => (int)$item['student_id'],
-            'score'        => (float)$item['score']
+            'component_id' => $componentId,
+            'student_id'   => $studentId,
+            'score'        => $scoreVal
         ]);
         $savedScoresCount++;
     }
 
-    // 2. Process Term Summaries (If initial grades are included in the payload)
+    // 2. Process Term Summaries
+    $targetStudentIds = [];
     if (isset($data['summaries']) && is_array($data['summaries'])) {
+        foreach ($data['summaries'] as $summary) {
+            if (isset($summary['student_id']) && isset($validStudentIds[(int)$summary['student_id']])) {
+                $targetStudentIds[(int)$summary['student_id']] = $summary;
+            }
+        }
+    }
+    foreach (array_keys($validStudentIds) as $sid) {
+        if (!isset($targetStudentIds[$sid])) {
+            $targetStudentIds[$sid] = ['student_id' => $sid];
+        }
+    }
+
+    if (!empty($targetStudentIds)) {
+        // Compute current-term initial grades from saved scores & HPS when available
+        $computedInitials = [];
+        if (!empty($componentsById)) {
+            $weights = DepEdTransmutation::getDefaultWeights((string)($data['curriculum'] ?? 'strengthened'));
+
+            $hpsTotals = ['WW' => 0.0, 'PT' => 0.0, 'QA' => 0.0];
+            foreach ($componentsById as $comp) {
+                $cat = $comp['category'];
+                if (isset($hpsTotals[$cat])) {
+                    $hpsTotals[$cat] += $comp['hps'];
+                }
+            }
+
+            $compIds = array_keys($componentsById);
+            $placeholders = implode(',', array_fill(0, count($compIds), '?'));
+            $stmtSavedScores = $db->prepare("
+                SELECT student_id, component_id, score
+                FROM ecr_student_scores
+                WHERE component_id IN ({$placeholders})
+            ");
+            $stmtSavedScores->execute($compIds);
+
+            $studentCategoryScores = [];
+            foreach ($stmtSavedScores->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $sid = (int)$row['student_id'];
+                $cid = (int)$row['component_id'];
+                $cat = $componentsById[$cid]['category'] ?? '';
+                if (isset($hpsTotals[$cat])) {
+                    $studentCategoryScores[$sid][$cat] = ($studentCategoryScores[$sid][$cat] ?? 0.0) + (float)$row['score'];
+                }
+            }
+
+            foreach (array_keys($validStudentIds) as $sid) {
+                $initial = 0.0;
+                foreach (['WW', 'PT', 'QA'] as $cat) {
+                    if ($hpsTotals[$cat] > 0) {
+                        $earned = $studentCategoryScores[$sid][$cat] ?? 0.0;
+                        $ps = ($earned / $hpsTotals[$cat]) * 100.0;
+                        $initial += $ps * ($weights[$cat] ?? 0.0);
+                    }
+                }
+                $computedInitials[$sid] = round($initial, 2);
+            }
+        }
+
         $stmtExistingSummaries = $db->prepare("
             SELECT id, term1_transmuted, term2_transmuted, term3_transmuted
             FROM ecr_term_summaries
@@ -187,13 +328,9 @@ try {
             )
         ");
 
-        foreach ($data['summaries'] as $summary) {
-            if (!isset($summary['student_id'])) continue;
-
-            $studentId = (int)$summary['student_id'];
-
+        foreach ($targetStudentIds as $studentId => $summary) {
             $stmtExistingSummaries->execute([
-                'student_id' => $studentId,
+                'student_id'    => $studentId,
                 'assignment_id' => $assignmentId
             ]);
             $existingSummaries = $stmtExistingSummaries->fetchAll(PDO::FETCH_ASSOC);
@@ -206,16 +343,29 @@ try {
             foreach ($existingSummaries as $existingSummary) {
                 foreach ($terms as $column => $value) {
                     if ($terms[$column] === null && $existingSummary[$column] !== null) {
-                        $terms[$column] = (float)$existingSummary[$column];
+                        $terms[$column] = (int)$existingSummary[$column];
                     }
                 }
             }
 
-            foreach ([1, 2, 3] as $termNumber) {
-                $initialKey = "term{$termNumber}_initial";
-                $termColumn = "term{$termNumber}_transmuted";
-                if (isset($summary[$initialKey])) {
-                    $terms[$termColumn] = DepEdTransmutation::transmute((float)$summary[$initialKey]);
+            // Update active term from server-computed initial grade (or fallback to payload initial)
+            $activeCol = "term{$activeTermNumber}_transmuted";
+            $activeInitialKey = "term{$activeTermNumber}_initial";
+            if (isset($computedInitials[$studentId])) {
+                $terms[$activeCol] = DepEdTransmutation::transmute($computedInitials[$studentId]);
+            } elseif (isset($summary[$activeInitialKey]) && is_numeric($summary[$activeInitialKey])) {
+                $terms[$activeCol] = DepEdTransmutation::transmute((float)$summary[$activeInitialKey]);
+            }
+
+            // Allow explicit initial values for other terms only when provided in payload
+            foreach ([1, 2, 3] as $tNum) {
+                if ($tNum === $activeTermNumber) {
+                    continue;
+                }
+                $initialKey = "term{$tNum}_initial";
+                $termCol = "term{$tNum}_transmuted";
+                if (isset($summary[$initialKey]) && is_numeric($summary[$initialKey])) {
+                    $terms[$termCol] = DepEdTransmutation::transmute((float)$summary[$initialKey]);
                 }
             }
 
@@ -223,8 +373,8 @@ try {
             $t2 = $terms['term2_transmuted'];
             $t3 = $terms['term3_transmuted'];
 
-            $validTerms = array_filter([$t1, $t2, $t3], fn($v) => $v !== null);
-            
+            $validTerms = array_values(array_filter([$t1, $t2, $t3], static fn($v) => $v !== null));
+
             $finalGrade  = null;
             $letterGrade = null;
             $remarks     = null;
@@ -236,25 +386,25 @@ try {
             }
 
             $summaryValues = [
-                't1' => $t1,
-                't2' => $t2,
-                't3' => $t3,
-                'final_grade' => $finalGrade,
+                't1'           => $t1,
+                't2'           => $t2,
+                't3'           => $t3,
+                'final_grade'  => $finalGrade,
                 'letter_grade' => $letterGrade,
-                'remarks' => $remarks
+                'remarks'      => $remarks
             ];
 
             if ($existingSummaries) {
                 $keepId = (int)$existingSummaries[0]['id'];
                 $stmtUpdateSummary->execute($summaryValues + ['id' => $keepId]);
                 $stmtDeleteDuplicateSummaries->execute([
-                    'student_id' => $studentId,
+                    'student_id'    => $studentId,
                     'assignment_id' => $assignmentId,
-                    'keep_id' => $keepId
+                    'keep_id'       => $keepId
                 ]);
             } else {
                 $stmtInsertSummary->execute($summaryValues + [
-                    'student_id' => $studentId,
+                    'student_id'    => $studentId,
                     'assignment_id' => $assignmentId
                 ]);
             }
@@ -264,7 +414,7 @@ try {
     // 3. Log Activity using ActivityLogger
     ActivityLogger::log(
         $db,
-        (int)$_SESSION['user_id'],
+        $userId,
         'SAVE_ECR_SCORES',
         'ecr_student_scores',
         [
@@ -280,20 +430,22 @@ try {
         WHERE user_id = :user_id AND assignment_id = :assignment_id AND term = :term
     ");
     $stmtDeleteDraft->execute([
-        'user_id' => (int)$_SESSION['user_id'],
+        'user_id'       => $userId,
         'assignment_id' => $assignmentId,
-        'term' => $termName
+        'term'          => $termName
     ]);
 
     $db->commit();
 
     echo json_encode([
-        'status' => 'success',
+        'status'  => 'success',
         'message' => "Successfully saved {$savedScoresCount} student score entries and updated term summaries."
     ]);
 
 } catch (PDOException $e) {
-    if (isset($db) && $db->inTransaction()) $db->rollBack();
+    if (isset($db) && $db->inTransaction()) {
+        $db->rollBack();
+    }
     http_response_code(500);
     echo json_encode(['status' => 'error', 'message' => 'Database error: ' . $e->getMessage()]);
 }

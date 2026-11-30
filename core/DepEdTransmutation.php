@@ -4,25 +4,41 @@
 class DepEdTransmutation {
 
     /**
-     * Official DepEd Order No. 8, s. 2015 Transmutation Table thresholds.
-     * Maps minimum initial grade threshold (0.00 - 100.00) to transmuted grade (60 - 100).
+     * DepEd Order No. 15, s. 2026 (SY 2026-2027 Adjusted Transmutation Table).
+     * Shared across MATATAG and Strengthened curricula for SY 2026-2027:
+     * initial grades 70.00-100 map to 75-100; below 70.00 maps to 60-74.
      */
     private static array $transmutationTable = [
-        '100.00' => 100, '98.40' => 99, '96.80' => 98, '95.20' => 97, '93.60' => 96,
-        '92.00'  => 95,  '90.40' => 94, '88.80' => 93, '87.20' => 92, '85.60' => 91,
-        '84.00'  => 90,  '82.40' => 89, '80.80' => 88, '79.20' => 87, '77.60' => 86,
-        '76.00'  => 85,  '74.40' => 84, '72.80' => 83, '71.20' => 82, '69.60' => 81,
-        '68.00'  => 80,  '66.40' => 79, '64.80' => 78, '63.20' => 77, '61.60' => 76,
-        '60.00'  => 75,  '56.00' => 74, '52.00' => 73, '48.00' => 72, '44.00' => 71,
-        '40.00'  => 70,  '36.00' => 69, '32.00' => 68, '28.00' => 67, '24.00' => 66,
-        '20.00'  => 65,  '16.00' => 64, '12.00' => 63,  '8.00' => 62,  '4.00' => 61,
-         '0.00'  => 60
+        '99.50' => 100, '98.32' => 99, '97.14' => 98, '95.96' => 97, '94.78' => 96,
+        '93.60' => 95,  '92.42' => 94, '91.24' => 93, '90.06' => 92, '88.88' => 91,
+        '87.70' => 90,  '86.52' => 89, '85.34' => 88, '84.16' => 87, '82.98' => 86,
+        '81.80' => 85,  '80.62' => 84, '79.44' => 83, '78.26' => 82, '77.08' => 81,
+        '75.90' => 80,  '74.72' => 79, '73.54' => 78, '72.36' => 77, '71.18' => 76,
+        '70.00' => 75,  '65.34' => 74, '60.67' => 73, '56.01' => 72, '51.34' => 71,
+        '46.68' => 70,  '42.01' => 69, '37.34' => 68, '32.68' => 67, '28.01' => 66,
+        '23.34' => 65,  '18.68' => 64, '14.01' => 63,  '9.34' => 62,  '4.67' => 61,
+         '0.00' => 60
     ];
 
     /**
-     * Transmutes an initial score (0-100) to DepEd official grade scale (60-100).
+     * Returns default component weights for 'matatag' or 'strengthened' curriculum.
+     *
+     * @return array{WW: float, PT: float, QA: float}
      */
-    public static function transmute(float|int $initialGrade): int {
+    public static function getDefaultWeights(string $curriculum = 'strengthened'): array {
+        $normalized = strtolower(trim($curriculum));
+
+        if (str_contains($normalized, 'matatag')) {
+            return ['WW' => 0.30, 'PT' => 0.50, 'QA' => 0.20];
+        }
+
+        return ['WW' => 0.20, 'PT' => 0.50, 'QA' => 0.30];
+    }
+
+    /**
+     * Transmutes an initial score (0-100) to the SY 2026-2027 DepEd grade scale (60-100).
+     */
+    public static function transmute(float|int $initialGrade, string $curriculum = 'strengthened'): int {
         $score = round((float)$initialGrade, 2);
 
         foreach (self::$transmutationTable as $minInitial => $transmuted) {
@@ -44,7 +60,7 @@ class DepEdTransmutation {
         if ($grade >= 85) return 'VS';  // Very Satisfactory
         if ($grade >= 80) return 'S';   // Satisfactory
         if ($grade >= 75) return 'FS';  // Fairly Satisfactory
-        
+
         return $useShortCode ? 'DNM' : 'Did Not Meet Expectations';
     }
 
@@ -52,6 +68,6 @@ class DepEdTransmutation {
      * Returns pass/fail remark status based on DepEd passing grade (75).
      */
     public static function getRemark(int|float $transmutedGrade): string {
-        return ($transmutedGrade >= 75) ? 'Passed' : 'Failed';
+        return ((int)$transmutedGrade >= 75) ? 'Passed' : 'Failed';
     }
 }
