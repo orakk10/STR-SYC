@@ -55,14 +55,39 @@ $nav_term_param = !empty($assignment_id)
     ? "?assignment_id={$assignment_id}&term=" . ($term ?? 1) 
     : "?term=" . ($term ?? 1);
 
-// Helper: DepEd DO 8, s. 2015 Subject Weights Mapper
-function getComponentWeights(?string $type): array {
-    switch ($type) {
-        case 'Core':
-            return ['ww' => 0.25, 'pt' => 0.50, 'qa' => 0.25];
-        case 'Applied':
-        case 'Specialized':
-            return ['ww' => 0.25, 'pt' => 0.45, 'qa' => 0.30];
+// Helper: DepEd Order No. 015, s. 2026 Subject Weights Mapper (MATATAG & Strengthened SHS)
+function getComponentWeights(?string $type, string $curriculumVersion = ''): array {
+    $normalizedType = strtolower(trim((string)$type));
+    $normalizedCurr = strtolower(trim((string)$curriculumVersion));
+
+    if (str_contains($normalizedCurr, 'matatag')) {
+        if (in_array($normalizedType, ['mapeh', 'epp', 'tle', 'epp/tle'], true)) {
+            return ['ww' => 0.20, 'pt' => 0.60, 'qa' => 0.20];
+        }
+        if (in_array($normalizedType, ['science', 'math', 'mathematics'], true)) {
+            return ['ww' => 0.40, 'pt' => 0.40, 'qa' => 0.20];
+        }
+        return ['ww' => 0.30, 'pt' => 0.50, 'qa' => 0.20];
+    }
+
+    switch ($normalizedType) {
+        case 'core':
+        case 'academic':
+        case 'academic elective':
+        case 'academic electives':
+            return ['ww' => 0.20, 'pt' => 0.50, 'qa' => 0.30];
+        case 'applied':
+        case 'specialized':
+        case 'arts':
+        case 'sports':
+        case 'health':
+        case 'arts, sports, and health and wellness electives':
+            return ['ww' => 0.20, 'pt' => 0.60, 'qa' => 0.20];
+        case 'techpro':
+        case 'techpro electives':
+            return ['ww' => 0.15, 'pt' => 0.65, 'qa' => 0.20];
+        case 'work immersion':
+            return ['ww' => 0.20, 'pt' => 0.80, 'qa' => 0.00];
         default:
             return ['ww' => 0.20, 'pt' => 0.50, 'qa' => 0.30];
     }
@@ -116,9 +141,9 @@ if ($assignment_id === 0 && !empty($my_assignments)) {
 }
 
 // 5. Fetch Weight Rules & Active Roster Info
-$ww_weight    = 0.25;
+$ww_weight    = 0.20;
 $pt_weight    = 0.50;
-$qa_weight    = 0.25;
+$qa_weight    = 0.30;
 $subject_name = "";
 $section_id   = 0;
 $section_name = "";
@@ -149,7 +174,8 @@ if ($assignment_id > 0) {
     $subject_weight_data = $weight_stmt->fetch(PDO::FETCH_ASSOC);
 
     if ($subject_weight_data) {
-        $weights      = getComponentWeights($subject_weight_data['subject_type'] ?? 'Core');
+        $curriculum_version = trim((string)($subject_weight_data['curriculum_version'] ?? ''));
+        $weights      = getComponentWeights($subject_weight_data['subject_type'] ?? 'Core', $curriculum_version);
         $ww_weight    = $weights['ww'];
         $pt_weight    = $weights['pt'];
         $qa_weight    = $weights['qa'];
@@ -160,7 +186,6 @@ if ($assignment_id > 0) {
         $strand_name = trim((string)($subject_weight_data['strand_name'] ?? ''));
         $subject_strand_code = trim((string)($subject_weight_data['subject_strand_code'] ?? ''));
         $subject_strand_name = trim((string)($subject_weight_data['subject_strand_name'] ?? ''));
-        $curriculum_version = trim((string)($subject_weight_data['curriculum_version'] ?? ''));
         $subject_curriculum_term = trim((string)($subject_weight_data['subject_curriculum_term'] ?? ''));
 
         $strand_identifier = $strand_code . ' ' . $strand_name;
@@ -190,7 +215,8 @@ $draft_scores = [];
 $draft_saved_at = null;
 
 if ($assignment_id > 0) {
-    $default_component_counts = ['WW' => 8, 'PT' => 6, 'QA' => 1];
+    // DepEd Order No. 015, s. 2026: Examinations (EX / QA) include Summative Test 1 (ST 1), Summative Test 2 (ST 2), and Term Exam (TE)
+    $default_component_counts = ['WW' => 8, 'PT' => 6, 'QA' => 3];
     $existing_categories_stmt = $pdo->prepare("
         SELECT DISTINCT category
         FROM ecr_assessment_components
@@ -288,7 +314,19 @@ if ($assignment_id > 0) {
 // Fallback lists if no assessment components exist yet for this term
 $ww_list = !empty($db_components['WW']) ? $db_components['WW'] : array_fill(1, 8, ['highest_possible_score' => 100]);
 $pt_list = !empty($db_components['PT']) ? $db_components['PT'] : array_fill(1, 6, ['highest_possible_score' => 100]);
-$qa_list = !empty($db_components['QA']) ? $db_components['QA'] : array_fill(1, 1, ['highest_possible_score' => 100]);
+$qa_list = !empty($db_components['QA']) ? $db_components['QA'] : array_fill(1, 3, ['highest_possible_score' => 100]);
+
+// Optimized examination labels: concise grid labels + full DO 015, s. 2026 titles
+$qa_short_labels = [
+    1 => 'ST 1',
+    2 => 'ST 2',
+    3 => 'Term Exam',
+];
+$qa_full_labels = [
+    1 => 'Summative Test 1 (30% of Exams)',
+    2 => 'Summative Test 2 (30% of Exams)',
+    3 => 'Term Examination (40% of Exams)',
+];
 
 // Total table column span calculation for grouping headers
 $total_grid_columns = 1 + count($ww_list) + 2 + count($pt_list) + 2 + count($qa_list) + 2 + 4;
@@ -425,7 +463,7 @@ if ($section_id > 0) {
         }
 
         .ecr-header-toolbar {
-            padding-left: 40px;
+            padding: 12px 20px 12px 40px;
             border-bottom: 1px solid #e2e8f0;
             display: flex;
             align-items: center;
@@ -523,17 +561,6 @@ if ($section_id > 0) {
             display: flex;
             align-items: center;
             gap: 8px;
-        }
-
-        .roster-info-pill {
-            font-size: 0.8rem;
-            font-weight: 600;
-            color: #64748b;
-            white-space: nowrap;
-        }
-
-        .roster-info-pill span {
-            color: #0f172a;
         }
 
         .assignment-context {
@@ -635,6 +662,11 @@ if ($section_id > 0) {
             color: #0f172a;
             padding-right: 2px;
             transition: border-color 0.15s ease;
+        }
+
+        .hps-input--exam {
+            width: 64px;
+            font-size: 0.74rem;
         }
 
         .score-input:hover, .hps-input:hover {
@@ -850,9 +882,10 @@ if ($section_id > 0) {
     </style>
 </head>
 
-<body>
+<body data-curriculum="<?= htmlspecialchars($curriculum_version, ENT_QUOTES, 'UTF-8') ?>">
     <input type="hidden" id="assignment_id" value="<?= $assignment_id ?>">
     <input type="hidden" id="active_term" value="Term <?= $term ?>">
+    <input type="hidden" id="curriculum_type" value="<?= htmlspecialchars($curriculum_version, ENT_QUOTES, 'UTF-8') ?>">
     <input type="hidden" id="weight_ww" value="<?= $ww_weight ?>">
     <input type="hidden" id="weight_pt" value="<?= $pt_weight ?>">
     <input type="hidden" id="weight_qa" value="<?= $qa_weight ?>">
@@ -925,12 +958,12 @@ if ($section_id > 0) {
         </nav>
 
         <main class="content">
-            <div class="ecr-card-master">
+            <div class="ecr-card-master" data-assignment-id="<?= $assignment_id ?>" data-curriculum="<?= htmlspecialchars($curriculum_version, ENT_QUOTES, 'UTF-8') ?>">
                 
                 <header class="ecr-header-toolbar">
                     <div class="header-title-group">
                         <h1>
-                            SHS Class Record — Term <?= $term ?>
+                            Class Record — Term <?= $term ?>
                             <?php if ($subject_name): ?>
                                 <span class="subject-badge"><?= htmlspecialchars($subject_name) ?></span>
                             <?php endif; ?>
@@ -1001,7 +1034,7 @@ if ($section_id > 0) {
                 </div>
 
                 <nav class="ecr-tab-bar">
-                    <a href="ecr-inputdata.php" class="tab-link">INPUT DATA</a>
+                    <a href="ecr-inputdata.php?assignment_id=<?= $assignment_id ?>" class="tab-link">INPUT DATA</a>
                     <?php foreach ([1, 2, 3] as $tab_term): ?>
                         <?php
                         $tab_available = isCurriculumSubjectAvailableForEcrTerm(
@@ -1033,72 +1066,81 @@ if ($section_id > 0) {
                                 <th rowspan="2" class="col-sticky-name">LEARNERS' NAMES</th>
                                 
                                 <!-- Dynamic WW Header Span -->
-                                <th colspan="<?= count($ww_list) ?>" class="th-ww">
+                                <th colspan="<?= count($ww_list) ?>" class="th-ww" title="Written Works Weight">
                                     WRITTEN WORKS (<?= $ww_weight * 100 ?>%)
                                 </th>
-                                <th colspan="2" class="th-ww th-calc">WW CALC</th>
+                                <th colspan="2" class="th-ww th-calc" title="Written Works Percentage Score & Weighted Score">WW CALC</th>
 
                                 <!-- Dynamic PT Header Span -->
-                                <th colspan="<?= count($pt_list) ?>" class="th-pt">
+                                <th colspan="<?= count($pt_list) ?>" class="th-pt" title="Performance Tasks Weight">
                                     PERFORMANCE TASKS (<?= $pt_weight * 100 ?>%)
                                 </th>
-                                <th colspan="2" class="th-pt th-calc">PT CALC</th>
+                                <th colspan="2" class="th-pt th-calc" title="Performance Tasks Percentage Score & Weighted Score">PT CALC</th>
 
-                                <!-- Dynamic QA Header Span -->
-                                <th colspan="<?= count($qa_list) ?>" class="th-qa">
+                                <!-- Dynamic QA Header Span (Summative Test 1, Summative Test 2, Term Exam) -->
+                                <th colspan="<?= count($qa_list) ?>" class="th-qa" title="Examinations: Summative Test 1 (30%), Summative Test 2 (30%), Term Exam (40%)">
                                     EXAMS (<?= $qa_weight * 100 ?>%)
                                 </th>
-                                <th colspan="2" class="th-qa th-calc">QA CALC</th>
+                                <th colspan="2" class="th-qa th-calc" title="Examinations Percentage Score & Weighted Score">EX CALC</th>
 
-                                <th rowspan="2" class="th-final" style="width: 44px;">Initial</th>
-                                <th rowspan="2" class="th-final" style="width: 48px;">Trans.</th>
-                                <th rowspan="2" class="th-final" style="width: 44px;">Desc.</th>
-                                <th rowspan="2" class="th-final" style="width: 54px;">Remarks</th>
+                                <th rowspan="2" class="th-final" style="width: 44px;" title="Initial Grade">Initial</th>
+                                <th rowspan="2" class="th-final" style="width: 48px;" title="Transmuted Grade">Trans.</th>
+                                <th rowspan="2" class="th-final" style="width: 44px;" title="DepEd Grade Descriptor">Desc.</th>
+                                <th rowspan="2" class="th-final" style="width: 54px;" title="Remarks (Passed / Failed)">Remarks</th>
                             </tr>
 
                             <!-- Dynamic HPS Input Row -->
                             <tr class="hps-row">
                                 <!-- WW HPS Inputs -->
                                 <?php foreach ($ww_list as $task_num => $comp): ?>
+                                    <?php $ww_label = 'WW ' . $task_num; $ww_title = 'Written Work ' . $task_num . ' — Highest Possible Score (HPS)'; ?>
                                     <th>
                                         <input type="number" min="1" max="100" class="hps-input" 
                                                data-category="WW" 
                                                data-task-number="<?= $task_num ?>" 
                                                data-component-id="<?= $comp['id'] ?? $task_num ?>"
                                                value="<?= (float)($comp['highest_possible_score'] ?? 100) ?>" 
-                                               placeholder="WW<?= $task_num ?>" <?= $term_is_read_only ? 'readonly' : '' ?>>
+                                               placeholder="<?= $ww_label ?>" title="<?= $ww_title ?>" aria-label="<?= $ww_title ?>"
+                                               <?= $term_is_read_only ? 'readonly' : '' ?>>
                                     </th>
                                 <?php endforeach; ?>
-                                <th class="th-calc" style="width: 26px;">PS</th>
-                                <th class="th-calc" style="width: 26px;">WS</th>
+                                <th class="th-calc" style="width: 26px;" title="Written Works Percentage Score">PS</th>
+                                <th class="th-calc" style="width: 26px;" title="Written Works Weighted Score">WS</th>
 
                                 <!-- PT HPS Inputs -->
                                 <?php foreach ($pt_list as $task_num => $comp): ?>
+                                    <?php $pt_label = 'PT ' . $task_num; $pt_title = 'Performance Task ' . $task_num . ' — Highest Possible Score (HPS)'; ?>
                                     <th>
                                         <input type="number" min="1" max="100" class="hps-input" 
                                                data-category="PT" 
                                                data-task-number="<?= $task_num ?>" 
                                                data-component-id="<?= $comp['id'] ?? ($task_num + 8) ?>"
                                                value="<?= (float)($comp['highest_possible_score'] ?? 100) ?>" 
-                                               placeholder="PT<?= $task_num ?>" <?= $term_is_read_only ? 'readonly' : '' ?>>
+                                               placeholder="<?= $pt_label ?>" title="<?= $pt_title ?>" aria-label="<?= $pt_title ?>"
+                                               <?= $term_is_read_only ? 'readonly' : '' ?>>
                                     </th>
                                 <?php endforeach; ?>
-                                <th class="th-calc" style="width: 26px;">PS</th>
-                                <th class="th-calc" style="width: 26px;">WS</th>
+                                <th class="th-calc" style="width: 26px;" title="Performance Tasks Percentage Score">PS</th>
+                                <th class="th-calc" style="width: 26px;" title="Performance Tasks Weighted Score">WS</th>
 
-                                <!-- QA HPS Inputs -->
+                                <!-- QA HPS Inputs (ST 1, ST 2, Term Exam) -->
                                 <?php foreach ($qa_list as $task_num => $comp): ?>
+                                    <?php
+                                    $qa_short = $qa_short_labels[$task_num] ?? ('EX ' . $task_num);
+                                    $qa_full  = ($qa_full_labels[$task_num] ?? ('Examination ' . $task_num)) . ' — HPS';
+                                    ?>
                                     <th>
-                                        <input type="number" min="1" max="100" class="hps-input" 
+                                        <input type="number" min="1" max="100" class="hps-input hps-input--exam" 
                                                data-category="QA" 
                                                data-task-number="<?= $task_num ?>" 
                                                data-component-id="<?= $comp['id'] ?? ($task_num + 14) ?>"
                                                value="<?= (float)($comp['highest_possible_score'] ?? 100) ?>" 
-                                               placeholder="QA<?= $task_num ?>" <?= $term_is_read_only ? 'readonly' : '' ?>>
+                                               placeholder="<?= $qa_short ?>" title="<?= htmlspecialchars($qa_full, ENT_QUOTES, 'UTF-8') ?>" aria-label="<?= htmlspecialchars($qa_full, ENT_QUOTES, 'UTF-8') ?>"
+                                               <?= $term_is_read_only ? 'readonly' : '' ?>>
                                     </th>
                                 <?php endforeach; ?>
-                                <th class="th-calc" style="width: 26px;">PS</th>
-                                <th class="th-calc" style="width: 26px;">WS</th>
+                                <th class="th-calc" style="width: 26px;" title="Examinations Percentage Score">PS</th>
+                                <th class="th-calc" style="width: 26px;" title="Examinations Weighted Score">WS</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1119,12 +1161,14 @@ if ($section_id > 0) {
                                         
                                         <!-- Dynamic Written Works Inputs -->
                                         <?php foreach ($ww_list as $task_num => $comp): ?>
+                                            <?php $score_aria = htmlspecialchars($student['name'], ENT_QUOTES, 'UTF-8') . ' — Written Work ' . $task_num . ' Score'; ?>
                                             <td>
                                                 <input type="number" min="0" max="100" class="score-input" 
                                                        data-category="WW" 
                                                        data-task-number="<?= $task_num ?>"
                                                        data-component-id="<?= $comp['id'] ?? $task_num ?>" 
                                                        data-student-id="<?= $student['id'] ?>"
+                                                       aria-label="<?= $score_aria ?>" title="<?= $score_aria ?>"
                                                        value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
                                                        <?= $term_is_read_only ? 'readonly' : '' ?>>
                                             </td>
@@ -1134,12 +1178,14 @@ if ($section_id > 0) {
 
                                         <!-- Dynamic Performance Tasks Inputs -->
                                         <?php foreach ($pt_list as $task_num => $comp): ?>
+                                            <?php $score_aria = htmlspecialchars($student['name'], ENT_QUOTES, 'UTF-8') . ' — Performance Task ' . $task_num . ' Score'; ?>
                                             <td>
                                                 <input type="number" min="0" max="100" class="score-input" 
                                                        data-category="PT" 
                                                        data-task-number="<?= $task_num ?>"
                                                        data-component-id="<?= $comp['id'] ?? ($task_num + 8) ?>" 
                                                        data-student-id="<?= $student['id'] ?>"
+                                                       aria-label="<?= $score_aria ?>" title="<?= $score_aria ?>"
                                                        value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
                                                        <?= $term_is_read_only ? 'readonly' : '' ?>>
                                             </td>
@@ -1147,14 +1193,19 @@ if ($section_id > 0) {
                                         <td class="ps-cell cell-calc" data-category="PT">0.00</td>
                                         <td class="ws-cell cell-calc" data-category="PT" style="font-weight: 600;">0.00</td>
 
-                                        <!-- Dynamic Quarterly Exam Inputs -->
+                                        <!-- Dynamic Examination Inputs (ST 1, ST 2, Term Exam) -->
                                         <?php foreach ($qa_list as $task_num => $comp): ?>
+                                            <?php
+                                            $exam_name = $qa_short_labels[$task_num] ?? ('EX ' . $task_num);
+                                            $score_aria = htmlspecialchars($student['name'], ENT_QUOTES, 'UTF-8') . ' — ' . $exam_name . ' Score';
+                                            ?>
                                             <td>
                                                 <input type="number" min="0" max="100" class="score-input" 
                                                        data-category="QA" 
                                                        data-task-number="<?= $task_num ?>"
                                                        data-component-id="<?= $comp['id'] ?? ($task_num + 14) ?>" 
                                                        data-student-id="<?= $student['id'] ?>"
+                                                       aria-label="<?= $score_aria ?>" title="<?= $score_aria ?>"
                                                        value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
                                                        <?= $term_is_read_only ? 'readonly' : '' ?>>
                                             </td>
@@ -1190,12 +1241,14 @@ if ($section_id > 0) {
                                         
                                         <!-- Dynamic Written Works Inputs -->
                                         <?php foreach ($ww_list as $task_num => $comp): ?>
+                                            <?php $score_aria = htmlspecialchars($student['name'], ENT_QUOTES, 'UTF-8') . ' — Written Work ' . $task_num . ' Score'; ?>
                                             <td>
                                                 <input type="number" min="0" max="100" class="score-input" 
                                                        data-category="WW" 
                                                        data-task-number="<?= $task_num ?>"
                                                        data-component-id="<?= $comp['id'] ?? $task_num ?>" 
                                                        data-student-id="<?= $student['id'] ?>"
+                                                       aria-label="<?= $score_aria ?>" title="<?= $score_aria ?>"
                                                        value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
                                                        <?= $term_is_read_only ? 'readonly' : '' ?>>
                                             </td>
@@ -1205,12 +1258,14 @@ if ($section_id > 0) {
 
                                         <!-- Dynamic Performance Tasks Inputs -->
                                         <?php foreach ($pt_list as $task_num => $comp): ?>
+                                            <?php $score_aria = htmlspecialchars($student['name'], ENT_QUOTES, 'UTF-8') . ' — Performance Task ' . $task_num . ' Score'; ?>
                                             <td>
                                                 <input type="number" min="0" max="100" class="score-input" 
                                                        data-category="PT" 
                                                        data-task-number="<?= $task_num ?>"
                                                        data-component-id="<?= $comp['id'] ?? ($task_num + 8) ?>" 
                                                        data-student-id="<?= $student['id'] ?>"
+                                                       aria-label="<?= $score_aria ?>" title="<?= $score_aria ?>"
                                                        value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
                                                        <?= $term_is_read_only ? 'readonly' : '' ?>>
                                             </td>
@@ -1218,14 +1273,19 @@ if ($section_id > 0) {
                                         <td class="ps-cell cell-calc" data-category="PT">0.00</td>
                                         <td class="ws-cell cell-calc" data-category="PT" style="font-weight: 600;">0.00</td>
 
-                                        <!-- Dynamic Quarterly Exam Inputs -->
+                                        <!-- Dynamic Examination Inputs (ST 1, ST 2, Term Exam) -->
                                         <?php foreach ($qa_list as $task_num => $comp): ?>
+                                            <?php
+                                            $exam_name = $qa_short_labels[$task_num] ?? ('EX ' . $task_num);
+                                            $score_aria = htmlspecialchars($student['name'], ENT_QUOTES, 'UTF-8') . ' — ' . $exam_name . ' Score';
+                                            ?>
                                             <td>
                                                 <input type="number" min="0" max="100" class="score-input" 
                                                        data-category="QA" 
                                                        data-task-number="<?= $task_num ?>"
                                                        data-component-id="<?= $comp['id'] ?? ($task_num + 14) ?>" 
                                                        data-student-id="<?= $student['id'] ?>"
+                                                       aria-label="<?= $score_aria ?>" title="<?= $score_aria ?>"
                                                        value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
                                                        <?= $term_is_read_only ? 'readonly' : '' ?>>
                                             </td>
@@ -1259,12 +1319,14 @@ if ($section_id > 0) {
                                             <?= ($index + 1) . '. ' . htmlspecialchars($student['name']) ?>
                                         </td>
                                         <?php foreach ($ww_list as $task_num => $comp): ?>
+                                            <?php $score_aria = htmlspecialchars($student['name'], ENT_QUOTES, 'UTF-8') . ' — Written Work ' . $task_num . ' Score'; ?>
                                             <td>
                                                 <input type="number" min="0" max="100" class="score-input"
                                                        data-category="WW"
                                                        data-task-number="<?= $task_num ?>"
                                                        data-component-id="<?= $comp['id'] ?? $task_num ?>"
                                                        data-student-id="<?= $student['id'] ?>"
+                                                       aria-label="<?= $score_aria ?>" title="<?= $score_aria ?>"
                                                        value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
                                                        <?= $term_is_read_only ? 'readonly' : '' ?>>
                                             </td>
@@ -1272,12 +1334,14 @@ if ($section_id > 0) {
                                         <td class="ps-cell cell-calc" data-category="WW">0.00</td>
                                         <td class="ws-cell cell-calc" data-category="WW" style="font-weight: 600;">0.00</td>
                                         <?php foreach ($pt_list as $task_num => $comp): ?>
+                                            <?php $score_aria = htmlspecialchars($student['name'], ENT_QUOTES, 'UTF-8') . ' — Performance Task ' . $task_num . ' Score'; ?>
                                             <td>
                                                 <input type="number" min="0" max="100" class="score-input"
                                                        data-category="PT"
                                                        data-task-number="<?= $task_num ?>"
                                                        data-component-id="<?= $comp['id'] ?? ($task_num + 8) ?>"
                                                        data-student-id="<?= $student['id'] ?>"
+                                                       aria-label="<?= $score_aria ?>" title="<?= $score_aria ?>"
                                                        value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
                                                        <?= $term_is_read_only ? 'readonly' : '' ?>>
                                             </td>
@@ -1285,12 +1349,17 @@ if ($section_id > 0) {
                                         <td class="ps-cell cell-calc" data-category="PT">0.00</td>
                                         <td class="ws-cell cell-calc" data-category="PT" style="font-weight: 600;">0.00</td>
                                         <?php foreach ($qa_list as $task_num => $comp): ?>
+                                            <?php
+                                            $exam_name = $qa_short_labels[$task_num] ?? ('EX ' . $task_num);
+                                            $score_aria = htmlspecialchars($student['name'], ENT_QUOTES, 'UTF-8') . ' — ' . $exam_name . ' Score';
+                                            ?>
                                             <td>
                                                 <input type="number" min="0" max="100" class="score-input"
                                                        data-category="QA"
                                                        data-task-number="<?= $task_num ?>"
                                                        data-component-id="<?= $comp['id'] ?? ($task_num + 14) ?>"
                                                        data-student-id="<?= $student['id'] ?>"
+                                                       aria-label="<?= $score_aria ?>" title="<?= $score_aria ?>"
                                                        value="<?= htmlspecialchars((string)($draft_scores[$student['id']][$comp['id'] ?? ''] ?? $saved_scores[$student['id']][$comp['id'] ?? ''] ?? ''), ENT_QUOTES, 'UTF-8') ?>"
                                                        <?= $term_is_read_only ? 'readonly' : '' ?>>
                                             </td>

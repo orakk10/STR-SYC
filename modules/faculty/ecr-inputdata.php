@@ -183,7 +183,7 @@ if ($assignment_id > 0) {
 
 $ww_count = !empty($db_components['WW']) ? count($db_components['WW']) : 8;
 $pt_count = !empty($db_components['PT']) ? count($db_components['PT']) : 6;
-$qa_count = !empty($db_components['QA']) ? count($db_components['QA']) : 1;
+$qa_count = !empty($db_components['QA']) ? count($db_components['QA']) : 3;
 $term_is_locked = false;
 
 if ($assignment_id > 0) {
@@ -650,9 +650,9 @@ if ($assignment_id > 0) {
                                         </div>
                                     </div>
 
-                                    <!-- Quarterly Exam Row -->
+                                    <!-- Examinations (2 Summative Tests + 1 Term Exam) Row -->
                                     <div class="field-group">
-                                        <label>QUARTERLY EXAM (QA):</label>
+                                        <label>EXAMINATIONS (ST1, ST2, TE):</label>
                                         <div class="counter-box">
                                             <button type="button" class="btn-count" onclick="adjustCount('qa_count', -1)" <?= $term_is_locked ? 'disabled' : '' ?>>-</button>
                                             <input type="number" id="qa_count" name="qa_count" min="1" max="3" value="<?= $qa_count ?>" class="form-input-count" readonly>

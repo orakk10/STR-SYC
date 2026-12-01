@@ -1,6 +1,6 @@
 /**
- * assets/js/ecr-grid.js
- * E-Class Record Interactive Grid & Real-time Transmutation Engine
+- assets/js/ecr-grid.js
+- E-Class Record Interactive Grid & Real-time Transmutation Engine
  */
 
 // 1. Core Transmutation Engine (Mirrors core/DepEdTransmutation.php)
@@ -97,8 +97,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const weights = resolveComponentWeights(curriculum);
 
     /**
-     * Recalculates Percentage Scores (PS), Weighted Scores (WS),
-     * Initial Grade, Transmuted Grade, and Descriptors for a student row.
+- Recalculates Percentage Scores (PS), Weighted Scores (WS),
+- Initial Grade, Transmuted Grade, and Descriptors for a student row.
      */
     function recalculateRow(row) {
         const categories = ['WW', 'PT', 'QA'];
@@ -145,6 +145,28 @@ document.addEventListener('DOMContentLoaded', () => {
             remarkCell.className = `remark-cell ${remark.toLowerCase()}`;
         }
     }
+
+    // Move left-to-right across the row on Enter, wrapping to the next student row
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+
+        const currentInput = e.target.closest('.score-input');
+        if (!currentInput || currentInput.readOnly || currentInput.disabled) return;
+
+        e.preventDefault();
+
+        const editableInputs = Array.from(
+            document.querySelectorAll('.score-input:not([readonly]):not([disabled])')
+        );
+        const currentIndex = editableInputs.indexOf(currentInput);
+        if (currentIndex === -1) return;
+
+        const nextInput = editableInputs[(currentIndex + 1) % editableInputs.length];
+        if (nextInput) {
+            nextInput.focus();
+            nextInput.select();
+        }
+    });
 
     // Attach real-time input listeners to all score fields
     document.querySelectorAll('.score-input').forEach(input => {

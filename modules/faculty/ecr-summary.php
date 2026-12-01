@@ -4,6 +4,7 @@ session_start();
 // 1. Correct Path Resolution using __DIR__
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../core/PromotionVerification.php';
+require_once __DIR__ . '/../../core/EcrSubjectTerm.php';
 
 // Optional helper load
 $transmutation_file = __DIR__ . '/../../core/DepEdTransmutation.php';
@@ -61,7 +62,9 @@ $nav_term_param = !empty($assignment_id)
 
 // Fetch Active Faculty Subject Load
 $assignments_stmt = $pdo->prepare("
-    SELECT sa.id AS assignment_id, sub.subject_name, sub.subject_code, sec.id AS section_id, sec.section_name, sec.grade_level
+    SELECT sa.id AS assignment_id, sub.subject_name, sub.subject_code,
+           sub.curriculum_version, sub.`term` AS subject_curriculum_term,
+           sec.id AS section_id, sec.section_name, sec.grade_level
     FROM subject_assignments sa
     JOIN subjects sub ON sa.subject_id = sub.id
     JOIN sections sec ON sa.section_id = sec.id
@@ -106,10 +109,14 @@ $section_id   = 0;
 $section_name = "";
 $grade_level  = "";
 $strand_code  = "N/A";
+$curriculum_version = "";
+$subject_curriculum_term = "";
 
 if ($assignment_id > 0) {
     $info_stmt = $pdo->prepare("
-        SELECT sub.subject_name, sub.subject_code, sa.section_id, sec.section_name, sec.grade_level, st.strand_code
+        SELECT sub.subject_name, sub.subject_code, sub.curriculum_version,
+               sub.`term` AS subject_curriculum_term,
+               sa.section_id, sec.section_name, sec.grade_level, st.strand_code
         FROM subject_assignments sa
         JOIN subjects sub ON sa.subject_id = sub.id
         JOIN sections sec ON sa.section_id = sec.id
@@ -126,20 +133,22 @@ if ($assignment_id > 0) {
         $grade_level  = $info_data['grade_level'] ?? "";
         $section_name = "Grade " . $grade_level . " - " . ($info_data['section_name'] ?? "");
         $strand_code  = $info_data['strand_code'] ?? "N/A";
+        $curriculum_version = trim((string)($info_data['curriculum_version'] ?? ''));
+        $subject_curriculum_term = trim((string)($info_data['subject_curriculum_term'] ?? ''));
     }
 }
 
 // Helper Function for Letter Grades Fallback
 if (!function_exists('getDepEdDescriptor')) {
-    function getDepEdDescriptor(float $grade) {
+    function getDepEdDescriptor(float $grade, bool $useShortCode = true): string {
         if (class_exists('DepEdTransmutation') && method_exists('DepEdTransmutation', 'getLetterGrade')) {
-            return DepEdTransmutation::getLetterGrade($grade);
+            return DepEdTransmutation::getLetterGrade($grade, $useShortCode);
         }
         if ($grade >= 90) return 'O';
         if ($grade >= 85) return 'VS';
         if ($grade >= 80) return 'S';
         if ($grade >= 75) return 'FS';
-        return 'DNM';
+        return $useShortCode ? 'DNM' : 'Did Not Meet Expectations';
     }
 }
 
@@ -375,6 +384,8 @@ if ($section_id > 0) {
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
         }
 
         .selector-box {
@@ -911,14 +922,14 @@ if ($section_id > 0) {
                 <!-- Official Printable Document Header (Rendered on Print) -->
                 <div class="print-header">
                     <h2>DEPARTMENT OF EDUCATION</h2>
-                    <h3>SENIOR HIGH SCHOOL ELECTRONIC CLASS RECORD - FINAL SUMMARY</h3>
+                    <h3>ELECTRONIC CLASS RECORD - FINAL SUMMARY</h3>
                     <div class="print-meta-grid">
                         <div>
                             <strong>SUBJECT:</strong> <?= htmlspecialchars($subject_name) ?> (<?= htmlspecialchars($subject_code) ?>)<br>
                             <strong>SECTION:</strong> <?= htmlspecialchars($section_name) ?>
                         </div>
                         <div>
-                            <strong>STRAND:</strong> <?= htmlspecialchars($strand_code) ?><br>
+                            <strong>STRAND:</strong> <?= htmlspecialchars($strand_code) ?><?php if ($curriculum_version !== ''): ?> &middot; <strong>CURRICULUM:</strong> <?= htmlspecialchars($curriculum_version) ?><?php endif; ?><br>
                             <strong>DATE GENERATED:</strong> <?= date('F d, Y') ?>
                         </div>
                     </div>
@@ -942,7 +953,8 @@ if ($section_id > 0) {
                     </div>
                     <?php if ($section_name): ?>
                         <div class="roster-info-pill">
-                            Active Roster: <span><?= htmlspecialchars($section_name) ?></span> (Strand: <?= htmlspecialchars($strand_code) ?>)
+                            Active Roster: <span><?= htmlspecialchars($section_name) ?></span>
+                            (Strand: <?= htmlspecialchars($strand_code) ?><?php if ($curriculum_version !== ''): ?> &middot; Curriculum: <span><?= htmlspecialchars($curriculum_version) ?></span><?php endif; ?>)
                         </div>
                     <?php endif; ?>
                 </div>
@@ -950,9 +962,18 @@ if ($section_id > 0) {
                 <!-- Navigation Tab Strip carrying context -->
                 <nav class="ecr-tab-bar">
                     <a href="ecr-inputdata.php?assignment_id=<?= $assignment_id ?>" class="tab-link">INPUT DATA</a>
-                    <a href="ecr-view.php?assignment_id=<?= $assignment_id ?>&term=1" class="tab-link">TERM 1</a>
-                    <a href="ecr-view.php?assignment_id=<?= $assignment_id ?>&term=2" class="tab-link">TERM 2</a>
-                    <a href="ecr-view.php?assignment_id=<?= $assignment_id ?>&term=3" class="tab-link">TERM 3</a>
+                    <?php foreach ([1, 2, 3] as $tab_term): ?>
+                        <?php
+                        $tab_available = isCurriculumSubjectAvailableForEcrTerm(
+                            $curriculum_version,
+                            $subject_curriculum_term,
+                            'Term ' . $tab_term
+                        );
+                        ?>
+                        <a href="ecr-view.php?assignment_id=<?= $assignment_id ?>&term=<?= $tab_term ?>" class="tab-link">
+                            TERM <?= $tab_term ?><?= $tab_available ? '' : ' (VIEW ONLY)' ?>
+                        </a>
+                    <?php endforeach; ?>
                     <a href="ecr-summary.php?assignment_id=<?= $assignment_id ?>" class="tab-link active">SUMMARY</a>
                 </nav>
 
@@ -990,8 +1011,9 @@ if ($section_id > 0) {
                                         $validTerms = array_filter([$t1, $t2, $t3], fn($v) => $v !== null);
                                         $average = count($validTerms) > 0 ? round(array_sum($validTerms) / count($validTerms), 2) : ($student['final_grade'] ?? null);
                                         
-                                        $letter  = $average !== null ? getDepEdDescriptor($average) : '-';
-                                        $remarks = $average !== null ? ($average >= 75 ? 'PASSED' : 'FAILED') : '-';
+                                        $letter     = $average !== null ? getDepEdDescriptor($average, true) : '-';
+                                        $letterFull = $average !== null ? getDepEdDescriptor($average, false) : '';
+                                        $remarks    = $average !== null ? ($average >= 75 ? 'PASSED' : 'FAILED') : '-';
                                     ?>
                                     <tr class="summary-row" data-id="<?= $student['id'] ?>">
                                         <td class="col-sticky-name" title="<?= htmlspecialchars($student['name']) ?>">
@@ -1001,7 +1023,7 @@ if ($section_id > 0) {
                                         <td><?= $t2 !== null ? number_format($t2, 0) : '-' ?></td>
                                         <td><?= $t3 !== null ? number_format($t3, 0) : '-' ?></td>
                                         <td class="cell-final"><?= $average !== null ? number_format($average, 2) : '-' ?></td>
-                                        <td style="color: #64748b; font-weight: 600;"><?= htmlspecialchars($letter) ?></td>
+                                        <td style="color: #64748b; font-weight: 600;" title="<?= htmlspecialchars($letterFull) ?>"><?= htmlspecialchars($letter) ?></td>
                                         <td>
                                             <?php if ($remarks === 'PASSED'): ?>
                                                 <span class="badge-remark passed">Passed</span>
@@ -1049,8 +1071,9 @@ if ($section_id > 0) {
                                         $validTerms = array_filter([$t1, $t2, $t3], fn($v) => $v !== null);
                                         $average = count($validTerms) > 0 ? round(array_sum($validTerms) / count($validTerms), 2) : ($student['final_grade'] ?? null);
                                         
-                                        $letter  = $average !== null ? getDepEdDescriptor($average) : '-';
-                                        $remarks = $average !== null ? ($average >= 75 ? 'PASSED' : 'FAILED') : '-';
+                                        $letter     = $average !== null ? getDepEdDescriptor($average, true) : '-';
+                                        $letterFull = $average !== null ? getDepEdDescriptor($average, false) : '';
+                                        $remarks    = $average !== null ? ($average >= 75 ? 'PASSED' : 'FAILED') : '-';
                                     ?>
                                     <tr class="summary-row" data-id="<?= $student['id'] ?>">
                                         <td class="col-sticky-name" title="<?= htmlspecialchars($student['name']) ?>">
@@ -1060,7 +1083,7 @@ if ($section_id > 0) {
                                         <td><?= $t2 !== null ? number_format($t2, 0) : '-' ?></td>
                                         <td><?= $t3 !== null ? number_format($t3, 0) : '-' ?></td>
                                         <td class="cell-final"><?= $average !== null ? number_format($average, 2) : '-' ?></td>
-                                        <td style="color: #64748b; font-weight: 600;"><?= htmlspecialchars($letter) ?></td>
+                                        <td style="color: #64748b; font-weight: 600;" title="<?= htmlspecialchars($letterFull) ?>"><?= htmlspecialchars($letter) ?></td>
                                         <td>
                                             <?php if ($remarks === 'PASSED'): ?>
                                                 <span class="badge-remark passed">Passed</span>
@@ -1106,8 +1129,9 @@ if ($section_id > 0) {
                                         $t3 = $student['term3'] ?? null;
                                         $validTerms = array_filter([$t1, $t2, $t3], fn($v) => $v !== null);
                                         $average = count($validTerms) > 0 ? round(array_sum($validTerms) / count($validTerms), 2) : ($student['final_grade'] ?? null);
-                                        $letter = $average !== null ? getDepEdDescriptor($average) : '-';
-                                        $remarks = $average !== null ? ($average >= 75 ? 'PASSED' : 'FAILED') : '-';
+                                        $letter     = $average !== null ? getDepEdDescriptor($average, true) : '-';
+                                        $letterFull = $average !== null ? getDepEdDescriptor($average, false) : '';
+                                        $remarks    = $average !== null ? ($average >= 75 ? 'PASSED' : 'FAILED') : '-';
                                     ?>
                                     <tr class="summary-row" data-id="<?= $student['id'] ?>">
                                         <td class="col-sticky-name" title="<?= htmlspecialchars($student['name']) ?>">
@@ -1117,7 +1141,7 @@ if ($section_id > 0) {
                                         <td><?= $t2 !== null ? number_format($t2, 0) : '-' ?></td>
                                         <td><?= $t3 !== null ? number_format($t3, 0) : '-' ?></td>
                                         <td class="cell-final"><?= $average !== null ? number_format($average, 2) : '-' ?></td>
-                                        <td style="color: #64748b; font-weight: 600;"><?= htmlspecialchars($letter) ?></td>
+                                        <td style="color: #64748b; font-weight: 600;" title="<?= htmlspecialchars($letterFull) ?>"><?= htmlspecialchars($letter) ?></td>
                                         <td>
                                             <?php if ($remarks === 'PASSED'): ?>
                                                 <span class="badge-remark passed">Passed</span>
