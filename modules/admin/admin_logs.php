@@ -8,11 +8,19 @@ if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'admin') {
     exit();
 }
 
-// Fetch logs with user names
+$logsPerPage = 30;
+$page = filter_input(INPUT_GET, 'page', FILTER_VALIDATE_INT);
+$page = $page !== false && $page !== null && $page > 0 ? $page : 1;
+$totalLogs = (int) $conn->query("SELECT COUNT(*) FROM activity_logs")->fetchColumn();
+$totalPages = max(1, (int) ceil($totalLogs / $logsPerPage));
+$page = min($page, $totalPages);
+$offset = ($page - 1) * $logsPerPage;
+
 $query = "SELECT l.*, u.full_name, u.role
           FROM activity_logs l
           LEFT JOIN users u ON l.user_id = u.id
-          ORDER BY l.created_at DESC LIMIT 100";
+          ORDER BY l.created_at DESC
+          LIMIT " . $logsPerPage . " OFFSET " . $offset;
 $logs = $conn->query($query)->fetchAll(PDO::FETCH_ASSOC);
 ?>
 
@@ -83,6 +91,26 @@ $logs = $conn->query($query)->fetchAll(PDO::FETCH_ASSOC);
             background-color: #f8fafc;
             font-weight: 600;
             color: #1e293b;
+        }
+
+        .logs-pagination {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 12px;
+            padding-top: 16px;
+        }
+
+        .logs-pagination a {
+            padding: 8px 12px;
+            border: 1px solid #e2e8f0;
+            border-radius: 6px;
+            color: #334155;
+            text-decoration: none;
+        }
+
+        .logs-pagination a:hover {
+            background: #f8fafc;
         }
 
         /* --- BURGER TOGGLE UTILITIES --- */
@@ -263,6 +291,15 @@ $logs = $conn->query($query)->fetchAll(PDO::FETCH_ASSOC);
                     </tbody>
                 </table>
             </div>
+            <nav class="logs-pagination" aria-label="Activity log pages">
+                <?php if ($page > 1): ?>
+                    <a href="?page=<?php echo $page - 1; ?>">Previous</a>
+                <?php endif; ?>
+                <span>Page <?php echo $page; ?></span>
+                <?php if ($page < $totalPages): ?>
+                    <a href="?page=<?php echo $page + 1; ?>">Next</a>
+                <?php endif; ?>
+            </nav>
         </main>
     </div>
 
