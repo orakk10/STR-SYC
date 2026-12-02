@@ -62,16 +62,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'reque
         if ($pendingStmt->fetchColumn()) {
             $request_error = 'You already have a pending request for this record.';
         } else {
-            $insertStmt = $conn->prepare("
-                INSERT INTO alumni_record_requests (alumni_id, record_type, purpose, status)
-                VALUES (:alumni_id, :record_type, :purpose, 'pending')
-            ");
-            $insertStmt->execute([
-                ':alumni_id' => (int) $_SESSION['user_id'],
-                ':record_type' => $record_type,
-                ':purpose' => $purpose !== '' ? $purpose : null,
-            ]);
-            $request_message = 'Your request was submitted to the administrator.';
+            try {
+                $conn->beginTransaction();
+                $insertStmt = $conn->prepare("
+                    INSERT INTO alumni_record_requests (alumni_id, record_type, purpose, status)
+                    VALUES (:alumni_id, :record_type, :purpose, 'pending')
+                ");
+                $insertStmt->execute([
+                    ':alumni_id' => (int) $_SESSION['user_id'],
+                    ':record_type' => $record_type,
+                    ':purpose' => $purpose !== '' ? $purpose : null,
+                ]);
+                $requestId = (int) $conn->lastInsertId();
+
+                $logStmt = $conn->prepare("
+                    INSERT INTO activity_logs (user_id, action, affected_table, ip_address, details)
+                    VALUES (:user_id, 'SUBMIT_ALUMNI_RECORD_REQUEST', 'alumni_record_requests', :ip_address, :details)
+                ");
+                $logStmt->execute([
+                    ':user_id' => (int) $_SESSION['user_id'],
+                    ':ip_address' => $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1',
+                    ':details' => json_encode([
+                        'request_id' => $requestId,
+                        'record_type' => $record_type,
+                        'purpose' => $purpose !== '' ? $purpose : null,
+                    ]),
+                ]);
+
+                $conn->commit();
+                $request_message = 'Your request was submitted to the administrator.';
+            } catch (Throwable $e) {
+                if ($conn->inTransaction()) {
+                    $conn->rollBack();
+                }
+                error_log('Alumni record request submission failed: ' . $e->getMessage());
+                $request_error = 'Your request could not be submitted. Please try again.';
+            }
         }
     }
 }

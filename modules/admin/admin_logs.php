@@ -9,9 +9,9 @@ if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'admin') {
 }
 
 // Fetch logs with user names
-$query = "SELECT l.*, u.full_name, u.role 
-          FROM activity_logs l 
-          JOIN users u ON l.user_id = u.id 
+$query = "SELECT l.*, u.full_name, u.role
+          FROM activity_logs l
+          LEFT JOIN users u ON l.user_id = u.id
           ORDER BY l.created_at DESC LIMIT 100";
 $logs = $conn->query($query)->fetchAll(PDO::FETCH_ASSOC);
 ?>
@@ -230,8 +230,14 @@ $logs = $conn->query($query)->fetchAll(PDO::FETCH_ASSOC);
                         <?php foreach ($logs as $row): ?>
                         <tr>
                             <td style="white-space: nowrap;"><?php echo date('M d, Y h:i A', strtotime($row['created_at'])); ?></td>
-                            <td><strong><?php echo htmlspecialchars($row['full_name']); ?></strong></td>
-                            <td><span class="role-badge <?php echo strtolower($row['role']); ?>"><?php echo ucfirst($row['role']); ?></span></td>
+                            <td><strong><?php echo htmlspecialchars($row['full_name'] ?? 'Deleted / Unknown User'); ?></strong></td>
+                            <td>
+                                <?php if (!empty($row['role'])): ?>
+                                    <span class="role-badge <?php echo strtolower($row['role']); ?>"><?php echo ucfirst($row['role']); ?></span>
+                                <?php else: ?>
+                                    <span style="color: #94a3b8; font-style: italic; font-size: 11px;">Unknown</span>
+                                <?php endif; ?>
+                            </td>
                             <td style="max-width: 300px;">⌁ <?php echo htmlspecialchars($row['action']); ?></td>
                             <td><code><?php echo htmlspecialchars($row['affected_table']); ?></code></td>
                             <td>

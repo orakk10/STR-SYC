@@ -44,16 +44,57 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'compl
         $record_request_error = 'Invalid request. Please refresh the page and try again.';
     } else {
         $request_id = (int) ($_POST['request_id'] ?? 0);
-        $completeStmt = $conn->prepare("
-            UPDATE alumni_record_requests
-            SET status = 'completed', processed_at = CURRENT_TIMESTAMP
-            WHERE id = :request_id AND status = 'approved'
-        ");
-        $completeStmt->execute([':request_id' => $request_id]);
-        if ($completeStmt->rowCount() === 1) {
-            $record_request_message = 'The alumni record request has been marked complete.';
-        } else {
-            $record_request_error = 'Only an approved request can be marked complete.';
+        try {
+            $requestStmt = $conn->prepare("
+                SELECT rr.id, rr.record_type, rr.purpose, rr.admin_notes,
+                       u.full_name, u.lrn, u.username
+                FROM alumni_record_requests rr
+                INNER JOIN users u ON u.id = rr.alumni_id
+                WHERE rr.id = :request_id AND rr.status = 'approved'
+            ");
+            $requestStmt->execute([':request_id' => $request_id]);
+            $requestRow = $requestStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$requestRow) {
+                $record_request_error = 'Only an approved request can be marked complete.';
+            } else {
+                $conn->beginTransaction();
+                $completeStmt = $conn->prepare("
+                    UPDATE alumni_record_requests
+                    SET status = 'completed', processed_at = CURRENT_TIMESTAMP
+                    WHERE id = :request_id AND status = 'approved'
+                ");
+                $completeStmt->execute([':request_id' => $request_id]);
+                if ($completeStmt->rowCount() === 1) {
+                    $logStmt = $conn->prepare("
+                        INSERT INTO activity_logs (user_id, action, affected_table, ip_address, details)
+                        VALUES (:user_id, 'COMPLETE_ALUMNI_RECORD_REQUEST', 'alumni_record_requests', :ip_address, :details)
+                    ");
+                    $logStmt->execute([
+                        ':user_id' => (int) $_SESSION['user_id'],
+                        ':ip_address' => $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1',
+                        ':details' => json_encode([
+                            'request_id' => $request_id,
+                            'alumni_name' => $requestRow['full_name'],
+                            'lrn' => $requestRow['lrn'],
+                            'record_type' => $requestRow['record_type'],
+                            'purpose' => $requestRow['purpose'],
+                            'admin_notes' => $requestRow['admin_notes'],
+                        ]),
+                    ]);
+                    $conn->commit();
+                    $record_request_message = 'The alumni record request has been marked complete.';
+                } else {
+                    $conn->rollBack();
+                    $record_request_error = 'Only an approved request can be marked complete.';
+                }
+            }
+        } catch (Throwable $e) {
+            if ($conn->inTransaction()) {
+                $conn->rollBack();
+            }
+            error_log('Alumni record request completion failed: ' . $e->getMessage());
+            $record_request_error = 'The request could not be completed. Please try again.';
         }
     }
 }
@@ -69,20 +110,66 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'proce
             $admin_notes = substr($admin_notes, 0, 255);
         }
         if ($request_id > 0 && in_array($status, ['approved', 'denied'], true)) {
-            $processStmt = $conn->prepare("
-                UPDATE alumni_record_requests
-                SET status = :status, admin_notes = :admin_notes, processed_at = CURRENT_TIMESTAMP
-                WHERE id = :request_id AND status = 'pending'
-            ");
-            $processStmt->execute([
-                ':status' => $status,
-                ':admin_notes' => $admin_notes !== '' ? $admin_notes : null,
-                ':request_id' => $request_id,
-            ]);
-            if ($processStmt->rowCount() === 1) {
-                $record_request_message = 'The alumni record request has been updated.';
-            } else {
-                $record_request_error = 'This request is no longer pending and was not changed.';
+            try {
+                $requestStmt = $conn->prepare("
+                    SELECT rr.id, rr.record_type, rr.purpose,
+                           u.full_name, u.lrn, u.username
+                    FROM alumni_record_requests rr
+                    INNER JOIN users u ON u.id = rr.alumni_id
+                    WHERE rr.id = :request_id AND rr.status = 'pending'
+                ");
+                $requestStmt->execute([':request_id' => $request_id]);
+                $requestRow = $requestStmt->fetch(PDO::FETCH_ASSOC);
+
+                if (!$requestRow) {
+                    $record_request_error = 'This request is no longer pending and was not changed.';
+                } else {
+                    $conn->beginTransaction();
+                    $processStmt = $conn->prepare("
+                        UPDATE alumni_record_requests
+                        SET status = :status, admin_notes = :admin_notes, processed_at = CURRENT_TIMESTAMP
+                        WHERE id = :request_id AND status = 'pending'
+                    ");
+                    $processStmt->execute([
+                        ':status' => $status,
+                        ':admin_notes' => $admin_notes !== '' ? $admin_notes : null,
+                        ':request_id' => $request_id,
+                    ]);
+                    if ($processStmt->rowCount() === 1) {
+                        $action = $status === 'approved'
+                            ? 'APPROVE_ALUMNI_RECORD_REQUEST'
+                            : 'DENY_ALUMNI_RECORD_REQUEST';
+                        $logStmt = $conn->prepare("
+                            INSERT INTO activity_logs (user_id, action, affected_table, ip_address, details)
+                            VALUES (:user_id, :action, 'alumni_record_requests', :ip_address, :details)
+                        ");
+                        $logStmt->execute([
+                            ':user_id' => (int) $_SESSION['user_id'],
+                            ':action' => $action,
+                            ':ip_address' => $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1',
+                            ':details' => json_encode([
+                                'request_id' => $request_id,
+                                'status' => $status,
+                                'alumni_name' => $requestRow['full_name'],
+                                'lrn' => $requestRow['lrn'],
+                                'record_type' => $requestRow['record_type'],
+                                'purpose' => $requestRow['purpose'],
+                                'admin_notes' => $admin_notes !== '' ? $admin_notes : null,
+                            ]),
+                        ]);
+                        $conn->commit();
+                        $record_request_message = 'The alumni record request has been updated.';
+                    } else {
+                        $conn->rollBack();
+                        $record_request_error = 'This request is no longer pending and was not changed.';
+                    }
+                }
+            } catch (Throwable $e) {
+                if ($conn->inTransaction()) {
+                    $conn->rollBack();
+                }
+                error_log('Alumni record request processing failed: ' . $e->getMessage());
+                $record_request_error = 'The request could not be updated. Please try again.';
             }
         } else {
             $record_request_error = 'Choose approve or deny for a pending request.';
@@ -667,7 +754,11 @@ $requests_showing_to = min($requests_offset + $requests_limit, $requests_total);
                                                 <button type="submit">Update</button>
                                             </form>
                                         <?php elseif ($request['status'] === 'approved'): ?>
-                                            <a class="btn-restore-action" href="../faculty/sf9-reportcard.php?record_request_id=<?php echo (int) $request['id']; ?>&amp;print=1" target="_blank">Print SF9 copy</a>
+                                            <?php if ($request['record_type'] === 'SF9'): ?>
+                                                <a class="btn-restore-action" href="../faculty/sf9-reportcard.php?record_request_id=<?php echo (int) $request['id']; ?>&amp;print=1" target="_blank">Print SF9 copy</a>
+                                            <?php elseif ($request['record_type'] === 'SF10'): ?>
+                                                <a class="btn-restore-action" href="../faculty/sf10-record.php?record_request_id=<?php echo (int) $request['id']; ?>&amp;print=1" target="_blank">Print SF10 copy</a>
+                                            <?php endif; ?>
                                             <form method="post" class="request-complete-form" data-confirm-title="Confirm Completion" data-confirm-label="Mark Complete" data-confirm-message="Confirm that the requested copy has been printed and mark this request complete?">
                                                 <input type="hidden" name="action" value="complete_record_request">
                                                 <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">

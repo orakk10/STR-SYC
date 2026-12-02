@@ -33,7 +33,9 @@ if ($is_alumni_record_request) {
         SELECT rr.id, rr.alumni_id, rr.record_type
         FROM alumni_record_requests rr
         INNER JOIN users u ON u.id = rr.alumni_id AND u.role = 'alumni'
-        WHERE rr.id = :request_id AND rr.status = 'approved'
+        WHERE rr.id = :request_id
+          AND rr.record_type = 'SF10'
+          AND rr.status = 'approved'
         LIMIT 1
     ");
     $recordRequestStmt->execute([':request_id' => $record_request_id]);
@@ -688,7 +690,9 @@ if (!empty($db_student['current_strand_code']) || !empty($db_student['current_st
     <nav class="sidebar" id="sidebar">
         <div class="sidebar-header" style="display:flex;justify-content:space-between;align-items:center;width:100%;">
             <h3>STRAND-SYNC</h3>
+            <?php if (!$is_admin): ?>
             <button class="sidebar-close" onclick="toggleSidebar()">✕</button>
+            <?php endif; ?>
         </div>
 
         <ul class="menu">
@@ -723,7 +727,9 @@ if (!empty($db_student['current_strand_code']) || !empty($db_student['current_st
         <!-- TOOLBAR -->
         <div class="sf10-toolbar no-print">
             <div class="toolbar-left">
+                <?php if (!$is_admin): ?>
                 <button class="mobile-burger-btn" onclick="toggleSidebar()" title="Toggle Sidebar">☰</button>
+                <?php endif; ?>
 
                 <?php if (!$is_alumni_record_request): ?>
                     <form method="GET" action="sf10-record.php" id="sf10FilterForm" style="margin:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">

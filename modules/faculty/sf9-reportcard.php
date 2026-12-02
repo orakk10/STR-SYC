@@ -29,7 +29,9 @@ if ($is_alumni_record_request) {
         SELECT rr.id, rr.alumni_id, rr.record_type
         FROM alumni_record_requests rr
         INNER JOIN users u ON u.id = rr.alumni_id AND u.role = 'alumni'
-        WHERE rr.id = :request_id AND rr.status = 'approved'
+        WHERE rr.id = :request_id
+          AND rr.record_type = 'SF9'
+          AND rr.status = 'approved'
         LIMIT 1
     ");
     $recordRequestStmt->execute([':request_id' => $record_request_id]);
@@ -1497,7 +1499,9 @@ table.attendance-table td.text-left {
 
             <h3>STRAND-SYNC</h3>
 
+            <?php if (!$is_admin): ?>
             <button class="sidebar-close" onclick="toggleSidebar()">✕</button>
+            <?php endif; ?>
 
         </div>
 
