@@ -47,10 +47,10 @@ $normalizeValue = static function ($value) {
 };
 $normalizeCurriculum = static function ($value) use ($normalizeValue) {
     $normalized = $normalizeValue($value);
-    if (strpos($normalized, 'strengthened') !== false || strpos($normalized, 'matatag') !== false) {
+    if (strpos($normalized, 'strengthened') !== false) {
         return 'strengthened';
     }
-    if (strpos($normalized, 'legacy') !== false) {
+    if (strpos($normalized, 'legacy') !== false || strpos($normalized, 'matatag') !== false) {
         return 'legacy';
     }
     return $normalized;

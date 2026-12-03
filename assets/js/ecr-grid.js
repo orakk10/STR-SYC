@@ -55,7 +55,7 @@ function resolveCurriculum(assignmentId) {
     const attrVal = gridEl?.dataset.curriculum || document.body?.dataset.curriculum;
     const raw = (inputVal || attrVal || 'strengthened').toLowerCase().trim();
 
-    if (raw.includes('matatag')) return 'matatag';
+    if (raw.includes('matatag') || raw.includes('legacy')) return 'matatag';
     return 'strengthened';
 }
 

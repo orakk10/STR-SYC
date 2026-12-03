@@ -153,7 +153,7 @@ try {
     // Fetch valid components & HPS for this assignment and term
     $stmtComponents = $db->prepare("
         SELECT id, category, highest_possible_score
-        FROM ecr_components
+        FROM ecr_assessment_components
         WHERE assignment_id = :assignment_id
           AND term = :term
     ");

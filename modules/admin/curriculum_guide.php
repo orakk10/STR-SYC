@@ -264,10 +264,10 @@ $first_strand = !empty($curriculum) ? array_key_first($curriculum) : "";
             <!-- Curriculum Version Switcher -->
             <div class="version-switcher">
                 <button class="version-btn <?= $curriculum_version === 'Strengthened' ? 'active' : '' ?>" onclick="switchCurriculum('Strengthened')">
-                    Strengthened MATATAG (3-Term / Clusters)
+                    Strengthened (3-Term / Clusters)
                 </button>
                 <button class="version-btn <?= $curriculum_version === 'Legacy' ? 'active' : '' ?>" onclick="switchCurriculum('Legacy')">
-                    Legacy Curriculum (2-Semester / 31 Subs)
+                    Matatag (2-Semester / 31 Subs)
                 </button>
             </div>
 
@@ -282,7 +282,7 @@ $first_strand = !empty($curriculum) ? array_key_first($curriculum) : "";
 
             <div class="admin-actions-bar">
                 <div class="action-info">
-                    <h3>Subject Management (<?= htmlspecialchars($curriculum_version) ?> Framework)</h3>
+                    <h3>Subject Management (<?= htmlspecialchars($curriculum_version === 'Legacy' ? 'Matatag' : 'Strengthened') ?> Framework)</h3>
                     <p>Add new subjects or universal core entries to the active curriculum setup.</p>
                 </div>
                 <div class="btn-group">
@@ -293,7 +293,7 @@ $first_strand = !empty($curriculum) ? array_key_first($curriculum) : "";
             <div id="curriculumContainer">
                 <?php if (empty($curriculum)): ?>
                     <div style="background: white; padding: 40px; text-align: center; border-radius: 12px; border: 1px solid #e2e8f0; color: #64748b;">
-                        No subject entries found for the <strong><?= htmlspecialchars($curriculum_version) ?> Curriculum</strong>. Use "Add New Subject" or run the seed script to add rows.
+                        No subject entries found for the <strong><?= htmlspecialchars($curriculum_version === 'Legacy' ? 'Matatag' : 'Strengthened') ?> Curriculum</strong>. Use "Add New Subject" or run the seed script to add rows.
                     </div>
                 <?php else: ?>
                     <?php foreach($curriculum as $name => $grades): ?>
@@ -371,8 +371,8 @@ $first_strand = !empty($curriculum) ? array_key_first($curriculum) : "";
                 <div class="form-group">
                     <label>Curriculum Version</label>
                     <select name="curriculum_version" id="form_curriculum_version" onchange="adaptTermOptions(this.value)" required>
-                        <option value="Strengthened">Strengthened MATATAG Curriculum (3-Term)</option>
-                        <option value="Legacy">Legacy Curriculum (2-Semester)</option>
+                        <option value="Strengthened">Strengthened (3-Term)</option>
+                        <option value="Legacy">Matatag (2-Semester)</option>
                     </select>
                 </div>
 
@@ -391,8 +391,8 @@ $first_strand = !empty($curriculum) ? array_key_first($curriculum) : "";
                     <select name="type" id="subject_type" required>
                         <option value="Core">Core Subject</option>
                         <option value="Elective">Elective Subject (Strengthened)</option>
-                        <option value="Applied">Applied Subject (Legacy)</option>
-                        <option value="Specialized">Specialized Subject (Legacy)</option>
+                        <option value="Applied">Applied Subject (Matatag)</option>
+                        <option value="Specialized">Specialized Subject (Matatag)</option>
                     </select>
                 </div>
 

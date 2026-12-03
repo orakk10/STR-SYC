@@ -197,8 +197,8 @@ $sections_list = $stmt->fetchAll(PDO::FETCH_ASSOC);
                         </select>
 
                         <select name="curriculum_version" onchange="this.form.submit()" style="padding: 6px 12px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 0.85rem;">
-                            <option value="Strengthened" <?= $active_version === 'Strengthened' ? 'selected' : '' ?>>Strengthened MATATAG</option>
-                            <option value="Legacy" <?= $active_version === 'Legacy' ? 'selected' : '' ?>>Legacy Curriculum</option>
+                            <option value="Strengthened" <?= $active_version === 'Strengthened' ? 'selected' : '' ?>>Strengthened</option>
+                            <option value="Legacy" <?= $active_version === 'Legacy' ? 'selected' : '' ?>>Matatag</option>
                         </select>
                     </form>
 
@@ -228,7 +228,7 @@ $sections_list = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                 <td style="padding: 10px;"><?php echo $row['adviser_name'] ? htmlspecialchars($row['adviser_name']) : '<em style="color:#94a3b8;">Not Assigned</em>'; ?></td>
                                 <td style="padding: 10px;">
                                     <span class="version-badge <?= $row['curriculum_version'] === 'Strengthened' ? 'ver-matatag' : 'ver-legacy' ?>">
-                                        <?= htmlspecialchars($row['curriculum_version']) ?>
+                                        <?= htmlspecialchars($row['curriculum_version'] === 'Legacy' ? 'Matatag' : 'Strengthened') ?>
                                     </span>
                                 </td>
                                 <td style="text-align: center; padding: 10px;">
@@ -287,8 +287,8 @@ $sections_list = $stmt->fetchAll(PDO::FETCH_ASSOC);
                 <div class="input-group">
                     <label>Curriculum Framework</label>
                     <select name="curriculum_version" id="curriculum_version" required>
-                        <option value="Strengthened">Strengthened MATATAG Curriculum</option>
-                        <option value="Legacy">Legacy Curriculum</option>
+                        <option value="Strengthened">Strengthened</option>
+                        <option value="Legacy">Matatag</option>
                     </select>
                 </div>
 

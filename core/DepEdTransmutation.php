@@ -5,7 +5,7 @@ class DepEdTransmutation {
 
     /**
      * DepEd Order No. 15, s. 2026 (SY 2026-2027 Adjusted Transmutation Table).
-     * Shared across MATATAG and Strengthened curricula for SY 2026-2027:
+     * Shared across Matatag and Strengthened curricula for SY 2026-2027:
      * initial grades 70.00-100 map to 75-100; below 70.00 maps to 60-74.
      */
     private static array $transmutationTable = [
@@ -28,7 +28,7 @@ class DepEdTransmutation {
     public static function getDefaultWeights(string $curriculum = 'strengthened'): array {
         $normalized = strtolower(trim($curriculum));
 
-        if (str_contains($normalized, 'matatag')) {
+        if (str_contains($normalized, 'matatag') || str_contains($normalized, 'legacy')) {
             return ['WW' => 0.30, 'PT' => 0.50, 'QA' => 0.20];
         }
 

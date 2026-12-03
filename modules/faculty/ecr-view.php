@@ -55,12 +55,12 @@ $nav_term_param = !empty($assignment_id)
     ? "?assignment_id={$assignment_id}&term=" . ($term ?? 1) 
     : "?term=" . ($term ?? 1);
 
-// Helper: DepEd Order No. 015, s. 2026 Subject Weights Mapper (MATATAG & Strengthened SHS)
+// Helper: DepEd Order No. 015, s. 2026 Subject Weights Mapper (Matatag & Strengthened SHS)
 function getComponentWeights(?string $type, string $curriculumVersion = ''): array {
     $normalizedType = strtolower(trim((string)$type));
     $normalizedCurr = strtolower(trim((string)$curriculumVersion));
 
-    if (str_contains($normalizedCurr, 'matatag')) {
+    if (str_contains($normalizedCurr, 'matatag') || str_contains($normalizedCurr, 'legacy')) {
         if (in_array($normalizedType, ['mapeh', 'epp', 'tle', 'epp/tle'], true)) {
             return ['ww' => 0.20, 'pt' => 0.60, 'qa' => 0.20];
         }
@@ -1025,7 +1025,7 @@ if ($section_id > 0) {
                                 <?php endif; ?>
                             </span>
                             <span>
-                                Curriculum: <strong><?= htmlspecialchars($curriculum_version !== '' ? $curriculum_version : 'Not specified') ?></strong>
+                                Curriculum: <strong><?= htmlspecialchars($curriculum_version === 'Legacy' ? 'Matatag' : ($curriculum_version !== '' ? $curriculum_version : 'Not specified')) ?></strong>
                                 &middot; Curriculum Guide strand:
                                 <strong><?= htmlspecialchars($subject_strand_display) ?></strong>
                             </span>
@@ -1057,7 +1057,7 @@ if ($section_id > 0) {
                         </div>
                     <?php elseif (!$term_is_available && $assignment_id > 0): ?>
                         <div role="status" style="padding: 10px 20px; color: #1e40af; background: #eff6ff; border-bottom: 1px solid #bfdbfe; font-weight: 600;">
-                            <?= htmlspecialchars($term_str) ?> is not listed for this subject in the <?= htmlspecialchars($curriculum_version ?: 'selected') ?> curriculum. This ECR is view-only for <?= htmlspecialchars($term_str) ?>.
+                            <?= htmlspecialchars($term_str) ?> is not listed for this subject in the <?= htmlspecialchars($curriculum_version === 'Legacy' ? 'Matatag' : ($curriculum_version ?: 'selected')) ?> curriculum. This ECR is view-only for <?= htmlspecialchars($term_str) ?>.
                         </div>
                     <?php endif; ?>
                     <table class="ecr-grid">

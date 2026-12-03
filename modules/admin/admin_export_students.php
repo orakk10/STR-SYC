@@ -69,7 +69,7 @@ foreach ($studentIds as $studentId) {
         $student['lrn'],
         $student['full_name'],
         $student['academic_year'] ?? '',
-        $student['curriculum_version'] ?? '',
+        ($student['curriculum_version'] ?? '') === 'Legacy' ? 'Matatag' : 'Strengthened',
         $student['grade_level'] ?? '',
         $student['strand_name'] ?? '',
         $student['strand_code'] ?? '',

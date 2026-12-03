@@ -554,20 +554,20 @@ $assignments = $stmt->fetchAll(PDO::FETCH_ASSOC);
                         <div class="form-group">
                             <label>Academic Year</label>
                             <select name="academic_year" id="assignmentAcademicYear" required>
-                                <option value="2026-2027" <?= $active_ay === '2026-2027' ? 'selected' : '' ?>>SY 2026-2027 (MATATAG / 3-Term)</option>
-                                <option value="2025-2026" <?= $active_ay === '2025-2026' ? 'selected' : '' ?>>SY 2025-2026 (Legacy / 2-Sem)</option>
+                                <option value="2026-2027" <?= $active_ay === '2026-2027' ? 'selected' : '' ?>>SY 2026-2027 (Strengthened / 3-Term)</option>
+                                <option value="2025-2026" <?= $active_ay === '2025-2026' ? 'selected' : '' ?>>SY 2025-2026 (Matatag / 2-Sem)</option>
                             </select>
                         </div>
 
                         <div class="form-group">
                             <label>Academic Term / Semester</label>
                             <select name="semester" id="assignmentSemester" required>
-                                <optgroup label="Strengthened MATATAG (3-Term)">
+                                <optgroup label="Strengthened (3-Term)">
                                     <option value="1st Term" <?= $active_sem === '1st Term' ? 'selected' : '' ?>>1st Term</option>
                                     <option value="2nd Term" <?= $active_sem === '2nd Term' ? 'selected' : '' ?>>2nd Term</option>
                                     <option value="3rd Term" <?= $active_sem === '3rd Term' ? 'selected' : '' ?>>3rd Term</option>
                                 </optgroup>
-                                <optgroup label="Legacy (2-Semester)">
+                                <optgroup label="Matatag (2-Semester)">
                                     <option value="1st Sem" <?= $active_sem === '1st Sem' ? 'selected' : '' ?>>1st Semester</option>
                                     <option value="2nd Sem" <?= $active_sem === '2nd Sem' ? 'selected' : '' ?>>2nd Semester</option>
                                 </optgroup>
@@ -636,7 +636,7 @@ $assignments = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                         data-term="<?= htmlspecialchars($sub['term']); ?>"
                                         hidden
                                     >
-                                        <?= htmlspecialchars($sub['subject_name'] . ' (' . $sub['subject_code'] . ')') ?> [<?= $sub['curriculum_version'] ?>]
+                                        <?= htmlspecialchars($sub['subject_name'] . ' (' . $sub['subject_code'] . ')') ?> [<?= $sub['curriculum_version'] === 'Legacy' ? 'Matatag' : 'Strengthened' ?>]
                                     </option>
                                 <?php endforeach; ?>
                             </select>
@@ -709,7 +709,7 @@ $assignments = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                             <strong><?= htmlspecialchars($row['subject_name']); ?></strong> 
                                             <span style="color: #64748b; font-size: 0.78rem;">(<?= htmlspecialchars($row['subject_code']); ?>)</span>
                                             <span class="type-badge"><?= htmlspecialchars($row['subject_type'] ?? 'Core'); ?></span>
-                                            <span class="ver-badge"><?= htmlspecialchars($row['curriculum_version'] ?? 'Strengthened'); ?></span>
+                                            <span class="ver-badge"><?= htmlspecialchars(($row['curriculum_version'] ?? 'Strengthened') === 'Legacy' ? 'Matatag' : 'Strengthened'); ?></span>
                                             <div style="margin-top: 4px;">
                                                 <span class="weight-pill">WW: <?= $weights['ww'] ?>%</span>
                                                 <span class="weight-pill">PT: <?= $weights['pt'] ?>%</span>

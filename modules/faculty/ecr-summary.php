@@ -929,7 +929,7 @@ if ($section_id > 0) {
                             <strong>SECTION:</strong> <?= htmlspecialchars($section_name) ?>
                         </div>
                         <div>
-                            <strong>STRAND:</strong> <?= htmlspecialchars($strand_code) ?><?php if ($curriculum_version !== ''): ?> &middot; <strong>CURRICULUM:</strong> <?= htmlspecialchars($curriculum_version) ?><?php endif; ?><br>
+                            <strong>STRAND:</strong> <?= htmlspecialchars($strand_code) ?><?php if ($curriculum_version !== ''): ?> &middot; <strong>CURRICULUM:</strong> <?= htmlspecialchars($curriculum_version === 'Legacy' ? 'Matatag' : 'Strengthened') ?><?php endif; ?><br>
                             <strong>DATE GENERATED:</strong> <?= date('F d, Y') ?>
                         </div>
                     </div>
@@ -954,7 +954,7 @@ if ($section_id > 0) {
                     <?php if ($section_name): ?>
                         <div class="roster-info-pill">
                             Active Roster: <span><?= htmlspecialchars($section_name) ?></span>
-                            (Strand: <?= htmlspecialchars($strand_code) ?><?php if ($curriculum_version !== ''): ?> &middot; Curriculum: <span><?= htmlspecialchars($curriculum_version) ?></span><?php endif; ?>)
+                            (Strand: <?= htmlspecialchars($strand_code) ?><?php if ($curriculum_version !== ''): ?> &middot; Curriculum: <span><?= htmlspecialchars($curriculum_version === 'Legacy' ? 'Matatag' : 'Strengthened') ?></span><?php endif; ?>)
                         </div>
                     <?php endif; ?>
                 </div>

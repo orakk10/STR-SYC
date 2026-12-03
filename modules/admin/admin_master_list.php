@@ -552,7 +552,7 @@ $students = $conn->query($query_str)->fetchAll();
                             <option value="">All Sections</option>
                             <?php foreach ($sections_dropdown as $s): ?>
                                 <option value="<?php echo $s['id']; ?>">
-                                    <?php echo htmlspecialchars($s['academic_year'] . ' - G' . $s['grade_level'] . ' ' . $s['section_name'] . ' (' . $s['curriculum_version'] . ')'); ?>
+                                    <?php echo htmlspecialchars($s['academic_year'] . ' - G' . $s['grade_level'] . ' ' . $s['section_name'] . ' (' . ($s['curriculum_version'] === 'Legacy' ? 'Matatag' : 'Strengthened') . ')'); ?>
                                 </option>
                             <?php endforeach; ?>
                         </select>
@@ -581,7 +581,7 @@ $students = $conn->query($query_str)->fetchAll();
                         <select id="curriculumFilterRealTime" onchange="filterMasterList()">
                             <option value="">All Curricula</option>
                             <?php foreach (array_unique(array_column($sections_dropdown, 'curriculum_version')) as $version): ?>
-                                <option value="<?php echo htmlspecialchars($version); ?>"><?php echo htmlspecialchars($version); ?></option>
+                                <option value="<?php echo htmlspecialchars($version); ?>"><?php echo htmlspecialchars($version === 'Legacy' ? 'Matatag' : 'Strengthened'); ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -616,7 +616,7 @@ $students = $conn->query($query_str)->fetchAll();
                                     <td><?php echo htmlspecialchars($row['strand_name'] ?? ''); ?></td>
                                     <td><?php echo htmlspecialchars($row['section_name'] ?: 'Unassigned'); ?></td>
                                     <td><?php echo htmlspecialchars($row['academic_year'] ?? ''); ?></td>
-                                    <td><?php echo htmlspecialchars($row['curriculum_version'] ?? ''); ?></td>
+                                    <td><?php echo htmlspecialchars(($row['curriculum_version'] ?? '') === 'Legacy' ? 'Matatag' : 'Strengthened'); ?></td>
                                     <td>
                                         <a href="print_report_card.php?student_id=<?php echo (int) $row['id']; ?>&amp;academic_year=<?php echo rawurlencode($row['academic_year'] ?? ''); ?>&amp;print=1" class="btn-print" target="_blank">Print SF9</a>
                                     </td>
